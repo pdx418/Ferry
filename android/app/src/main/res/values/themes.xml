@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.LocalSendLite" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <!-- Ferry v0.7 青黛森林绿：启动瞬间的窗口底色与浅色背景一致，避免闪一下白/橙 -->
+        <item name="android:windowBackground">#F2F5F3</item>
+        <item name="android:statusBarColor">#F2F5F3</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">#FCFDFC</item>
+    </style>
+</resources>

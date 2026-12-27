@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<!-- Modified by Ferry Contributors for Ferry, based on LocalSend 1.18.2 (Apache-2.0). -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Ferry · 网页发送</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='116' fill='%231D6A52'/%3E%3Cpolygon fill='%23FCFDFC' points='250,148 180,260 250,290'/%3E%3Cpolygon fill='%23A7F3D0' points='262,148 262,290 332,260'/%3E%3Cpath fill='%23FCFDFC' d='M76 224 L150 364 L214 318 L194 310 L156 338 L116 262 L244 314 C266 323 288 328 308 329 L308 352 L354 318 L308 284 L308 306 C288 305 268 300 248 292 Z'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      --bg: #F2F5F3;
+      --card: #FCFDFC;
+      --fill: #E8EFEA;
+      --accent: #1D6A52;
+      --accent-hover: #165541;
+      --accent-soft: #DCECE4;
+      --on-accent-soft: #155641;
+      --text: #132820;
+      --text2: #4A6359;
+      --text3: #839990;
+      --green: #1FA36E;
+      --green-bg: #DEF4E9;
+      --red: #C94A4A;
+      --red-bg: #FBEAEA;
+      --border: rgba(20, 46, 36, 0.09);
+      --shadow: 0 2px 10px rgba(20, 46, 36, 0.05);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111715;
+        --card: #1A2320;
+        --fill: #222E2A;
+        --accent: #38A881;
+        --accent-hover: #45B88F;
+        --accent-soft: rgba(56, 168, 129, 0.16);
+        --on-accent-soft: #6AD2AD;
+        --text: #EDF4F0;
+        --text2: #9BB1A7;
+        --text3: #647B71;
+        --green: #34D399;
+        --green-bg: rgba(52, 211, 153, 0.16);
+        --red: #F87171;
+        --red-bg: rgba(248, 113, 113, 0.16);
+        --border: rgba(255, 255, 255, 0.10);
+        --shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+      }
+    }
+
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100dvh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      line-height: 1.5;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 20px 16px calc(28px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .container {
+      width: 100%;
+      max-width: 520px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .brand-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 2px 6px;
+    }
+
+    .brand-left {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }
+
+    .brand-logo {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      flex-shrink: 0;
+      box-shadow: 0 2px 8px rgba(29, 106, 82, 0.22);
+    }
+
+    .brand-title { font-size: 20px; font-weight: 700; color: var(--text); line-height: 1.15; }
+    .brand-sub { font-size: 12px; color: var(--text3); margin-top: 1px; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--accent-soft);
+      color: var(--on-accent-soft);
+    }
+
+    .badge-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: var(--shadow);
+      padding: 18px;
+    }
+
+    .dropzone {
+      border: 1.5px dashed var(--border);
+      border-radius: 14px;
+      background: var(--fill);
+      padding: 32px 18px;
+      text-align: center;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+
+    .dropzone.drag-over {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .drop-icon {
+      width: 48px;
+      height: 48px;
+      margin: 0 auto 12px;
+      border-radius: 13px;
+      background: var(--accent-soft);
+      color: var(--on-accent-soft);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+      padding: 13px 18px;
+      border: none;
+      border-radius: 12px;
+      background: var(--accent);
+      color: #FFFFFF;
+      font-family: inherit;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .btn-primary:hover { background: var(--accent-hover); }
+
+    .drop-hint {
+      margin: 10px 0 0;
+      font-size: 12.5px;
+      color: var(--text3);
+    }
+
+    .banner {
+      margin-top: 14px;
+      padding: 10px 13px;
+      border-radius: 11px;
+      font-size: 13.5px;
+      font-weight: 600;
+      text-align: center;
+    }
+
+    .banner.info { background: var(--accent-soft); color: var(--on-accent-soft); }
+    .banner.ok { background: var(--green-bg); color: var(--green); }
+    .banner.error { background: var(--red-bg); color: var(--red); }
+
+    .progress-wrap {
+      margin-top: 14px;
+    }
+
+    .progress-bar-bg {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--fill);
+      overflow: hidden;
+    }
+
+    .progress-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      border-radius: 999px;
+      transition: width 0.2s ease;
+    }
+
+    .progress-label {
+      margin-top: 8px;
+      font-size: 13px;
+      color: var(--text2);
+      text-align: center;
+      font-weight: 600;
+    }
+
+    .footer {
+      margin-top: auto;
+      padding-top: 14px;
+      font-size: 12px;
+      color: var(--text3);
+      text-align: center;
+    }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <header class="brand-bar">
+    <div class="brand-left">
+      <svg class="brand-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" aria-hidden="true">
+        <defs>
+          <radialGradient id="ferryBg" cx="50%" cy="46%" r="58%">
+            <stop offset="0%" stop-color="#257D61"/>
+            <stop offset="65%" stop-color="#1D6A52"/>
+            <stop offset="100%" stop-color="#165642"/>
+          </radialGradient>
+        </defs>
+        <rect width="512" height="512" rx="116" fill="url(#ferryBg)"/>
+        <path fill="#A7F3D0" d="M218 186 C198 182 182 182 169 184 L171 168 L136 193 L169 218 L169 202 C182 200 194 201 207 205 Z"/>
+        <polygon fill="#FCFDFC" points="250,148 180,260 250,290"/>
+        <polygon fill="#A7F3D0" points="262,148 262,290 332,260"/>
+        <polygon fill="#FCFDFC" points="112,223 185,235 173,254"/>
+        <polygon fill="#A7F3D0" points="400,223 327,235 339,254"/>
+        <path fill="#FCFDFC" d="M164 368 L222 325 C245 335 270 342 296 344 L296 364 L315 352 L344 368 Z"/>
+        <path fill="#A7F3D0" d="M436 224 L268 293 L296 303 L296 276 L314 290 L390 262 L342 353 L362 364 Z"/>
+        <path fill="#FCFDFC" d="M76 224 L150 364 L214 318 L194 310 L156 338 L116 262 L244 314 C266 323 288 328 308 329 L308 352 L354 318 L308 284 L308 306 C288 305 268 300 248 292 Z"/>
+      </svg>
+      <div>
+        <div class="brand-title">Ferry</div>
+        <div class="brand-sub">发送文件给电脑</div>
+      </div>
+    </div>
+    <div class="badge">
+      <span class="badge-dot"></span>
+      <span>局域网直连</span>
+    </div>
+  </header>
+
+  <section class="card">
+    <div id="content" class="dropzone">
+      <div class="drop-icon">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      </div>
+      <button id="upload-button" type="button" class="btn-primary">选择文件发送</button>
+      <p id="drop-hint" class="drop-hint">也可直接拖拽文件到这里</p>
+      <input id="file-input" type="file" multiple class="hidden">
+    </div>
+
+    <div id="status-text" class="banner info hidden"></div>
+
+    <div id="progress-wrap" class="progress-wrap hidden">
+      <div class="progress-bar-bg">
+        <div id="progress-fill" class="progress-bar-fill"></div>
+      </div>
+      <div id="progress-text" class="progress-label"></div>
+    </div>
+  </section>
+</div>
+
+<footer class="footer">Ferry · 局域网免流量直传</footer>
+
+<script>
+  var BASE_URL = '/api/localsend/v2';
+  var i18n = {};
+  var pin = null;
+  var uploading = false;
+  var dragDepth = 0;
+
+  var queryParams = location.search.slice(1).split('&');
+  for (var i = 0; i < queryParams.length; i++) {
+    var pair = queryParams[i].split('=');
+    if (pair[0] === 'pin' && pair[1]) {
+      pin = decodeURIComponent(pair[1]);
+      break;
+    }
+  }
+
+  function $(id) { return document.getElementById(id); }
+
+  function makeRequest(url, method, body, callback) {
+    var xhr = new XMLHttpRequest();
+    xhr.open(method, url, true);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState === 4) callback(xhr);
+    };
+    xhr.send(body);
+  }
+
+  function setButtonVisible(visible) {
+    $('upload-button').disabled = !visible;
+    $('upload-button').style.opacity = visible ? '1' : '0.6';
+  }
+
+  function showStatus(text, type) {
+    var el = $('status-text');
+    if (!text) {
+      el.classList.add('hidden');
+      return;
+    }
+    el.className = 'banner ' + (type || 'info');
+    el.innerText = text;
+  }
+
+  function showProgress(finished, total) {
+    $('progress-wrap').classList.remove('hidden');
+    var pct = total > 0 ? Math.round((finished / total) * 100) : 0;
+    $('progress-fill').style.width = pct + '%';
+    $('progress-text').innerText = '已发送 ' + finished + ' / ' + total + ' 个文件';
+  }
+
+  function hideProgress() {
+    $('progress-wrap').classList.add('hidden');
+  }
+
+  function finishWithError(text) {
+    uploading = false;
+    hideProgress();
+    showStatus(text, 'error');
+    setButtonVisible(true);
+  }
+
+  function finishWithSuccess(total) {
+    uploading = false;
+    showStatus('已成功发送 ' + total + ' 个文件', 'ok');
+    setButtonVisible(true);
+  }
+
+  function startUpload(fileList) {
+    uploading = true;
+    setButtonVisible(false);
+    hideProgress();
+    showStatus(i18n.waiting || '正在等待接收方确认…', 'info');
+
+    var selectedFiles = {};
+    var filesDto = {};
+    for (var i = 0; i < fileList.length; i++) {
+      var file = fileList[i];
+      var fileId = String(i);
+      selectedFiles[fileId] = file;
+      filesDto[fileId] = {
+        id: fileId,
+        fileName: file.name,
+        size: file.size,
+        fileType: file.type || 'application/octet-stream'
+      };
+    }
+
+    var body = JSON.stringify({
+      info: {
+        alias: 'Web Browser',
+        version: '2.1',
+        deviceType: 'web',
+        fingerprint: getFingerprint(),
+        port: 0,
+        protocol: location.protocol === 'https:' ? 'https' : 'http',
+        download: false
+      },
+      files: filesDto
+    });
+
+    prepareUpload(body, selectedFiles, true);
+  }
+
+  function prepareUpload(body, selectedFiles, firstAttempt) {
+    var url = BASE_URL + '/prepare-upload';
+    if (pin) url += '?pin=' + encodeURIComponent(pin);
+
+    makeRequest(url, 'POST', body, function (response) {
+      if (response.status === 401) {
+        var newPin = prompt((i18n.enterPin || '请输入 PIN 码') + (firstAttempt ? '' : '\n' + (i18n.invalidPin || 'PIN 码错误')));
+        if (!newPin) {
+          finishWithError(i18n.invalidPin || 'PIN 码错误');
+          return;
+        }
+        pin = newPin;
+        prepareUpload(body, selectedFiles, false);
+        return;
+      }
+      if (response.status === 429) { finishWithError(i18n.tooManyAttempts || '尝试次数过多'); return; }
+      if (response.status === 403 || response.status === 204) { finishWithError(i18n.uploadRejected || '对方已拒绝接收'); return; }
+      if (response.status === 409) { finishWithError(i18n.busy || '对方正在接收其他文件，请稍后再试'); return; }
+      if (response.status !== 200) { finishWithError(response.status ? ('发送失败：' + response.status) : '连接已断开'); return; }
+
+      var data = JSON.parse(response.responseText);
+      uploadFiles(data.sessionId, data.files, selectedFiles);
+    });
+  }
+
+  function uploadFiles(sessionId, tokens, selectedFiles) {
+    var fileIds = getKeys(tokens);
+    var total = fileIds.length;
+    showStatus('', 'info');
+    showProgress(0, total);
+
+    function uploadNext(index) {
+      if (index >= total) {
+        finishWithSuccess(total);
+        return;
+      }
+      var fileId = fileIds[index];
+      var url = BASE_URL + '/upload?sessionId=' + encodeURIComponent(sessionId) +
+        '&fileId=' + encodeURIComponent(fileId) +
+        '&token=' + encodeURIComponent(tokens[fileId]);
+      makeRequest(url, 'POST', selectedFiles[fileId], function (res) {
+        if (res.status !== 200) {
+          finishWithError(res.status ? ('上传中断：' + res.status) : '上传连接中断');
+          return;
+        }
+        showProgress(index + 1, total);
+        uploadNext(index + 1);
+      });
+    }
+
+    uploadNext(0);
+  }
+
+  function getFingerprint() {
+    var fp = sessionStorage.getItem('fingerprint');
+    if (!fp) {
+      fp = 'web-';
+      for (var i = 0; i < 32; i++) fp += Math.floor(Math.random() * 16).toString(16);
+      sessionStorage.setItem('fingerprint', fp);
+    }
+    return fp;
+  }
+
+  function getKeys(obj) {
+    var keys = [];
+    for (var k in obj) if (Object.prototype.hasOwnProperty.call(obj, k)) keys.push(k);
+    return keys;
+  }
+
+  function isFileDrag(e) {
+    var types = e.dataTransfer && e.dataTransfer.types;
+    if (!types) return false;
+    for (var i = 0; i < types.length; i++) if (types[i] === 'Files') return true;
+    return false;
+  }
+
+  function getDroppedFiles(dt) {
+    var files = [];
+    var items = dt.items;
+    if (items && items.length > 0 && items[0].webkitGetAsEntry) {
+      for (var i = 0; i < items.length; i++) {
+        var entry = items[i].webkitGetAsEntry();
+        if (entry && entry.isDirectory) continue;
+        var f = items[i].getAsFile();
+        if (f) files.push(f);
+      }
+    } else {
+      for (var j = 0; j < dt.files.length; j++) files.push(dt.files[j]);
+    }
+    return files;
+  }
+
+  var fileInput = $('file-input');
+  $('upload-button').onclick = function () { fileInput.click(); };
+  fileInput.onchange = function () {
+    if (fileInput.files.length > 0) {
+      startUpload(fileInput.files);
+      fileInput.value = '';
+    }
+  };
+
+  document.addEventListener('dragenter', function (e) {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    if (uploading) return;
+    dragDepth++;
+    $('content').classList.add('drag-over');
+  });
+  document.addEventListener('dragover', function (e) {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    if (uploading) e.dataTransfer.dropEffect = 'none';
+  });
+  document.addEventListener('dragleave', function (e) {
+    if (!isFileDrag(e) || dragDepth === 0) return;
+    dragDepth--;
+    if (dragDepth === 0) $('content').classList.remove('drag-over');
+  });
+  document.addEventListener('drop', function (e) {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    $('content').classList.remove('drag-over');
+    if (uploading) return;
+    var files = getDroppedFiles(e.dataTransfer);
+    if (files.length > 0) startUpload(files);
+  });
+
+  makeRequest('/i18n.json', 'GET', null, function (res) {
+    if (res.status === 200) {
+      try { i18n = JSON.parse(res.responseText); } catch (_) {}
+    }
+  });
+</script>
+</body>
+</html>

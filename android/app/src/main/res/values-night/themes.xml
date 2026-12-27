@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.LocalSendLite" parent="@android:style/Theme.Material.NoActionBar">
+        <!-- Ferry v0.7 青黛森林绿 · 深色 -->
+        <item name="android:windowBackground">#111715</item>
+        <item name="android:statusBarColor">#111715</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:navigationBarColor">#18211E</item>
+    </style>
+</resources>

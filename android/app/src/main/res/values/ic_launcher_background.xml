@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 图标主色（青黛森林绿 #1D6A52）。渐变底见 drawable/ic_launcher_background.xml，
+         这个 color 保留给需要单色引用的地方（顶栏图标等）。 -->
+    <color name="ic_launcher_background">#1D6A52</color>
+</resources>

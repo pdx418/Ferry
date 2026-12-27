@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ferry 自适应图标前景层：「纸船摆渡 + 双向传输箭头」。
+
+     108×108 视口。几何由 app/assets/icon/ferry_icon.svg（512 画布）
+     按 0.55 倍居中映射而来，图形落在中间安全区内，圆形/圆角裁切不贴边。
+
+     原始 SVG 用 polygon + path（含 C 贝塞尔），VectorDrawable 完整支持，
+     所以这里保留贝塞尔、不做折线采样。
+
+     配色：#FCFDFC 白 / #A7F3D0 薄荷。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 帆：左面纯白 -->
+    <path
+        android:fillColor="#FCFDFC"
+        android:pathData="M53.304,41.470 L45.183,54.464 L53.304,57.945 Z" />
+    <!-- 帆：右面浅薄荷 -->
+    <path
+        android:fillColor="#A7F3D0"
+        android:pathData="M54.696,41.470 L54.696,57.945 L62.817,54.464 Z" />
+
+    <!-- 后缘装饰：左白 -->
+    <path
+        android:fillColor="#FCFDFC"
+        android:pathData="M37.294,50.171 L45.763,51.564 L44.371,53.768 Z" />
+    <!-- 后缘装饰：右薄荷 -->
+    <path
+        android:fillColor="#A7F3D0"
+        android:pathData="M70.706,50.171 L62.237,51.564 L63.629,53.768 Z" />
+
+    <!-- 薄荷左向箭头（帆左上方） -->
+    <path
+        android:fillColor="#A7F3D0"
+        android:pathData="M 49.591,45.879 C 47.271,45.415 45.415,45.415 43.907,45.647 L 44.139,43.791 L 40.078,46.691 L 43.907,49.591 L 43.907,47.735 C 45.415,47.503 46.807,47.619 48.315,48.083 Z" />
+
+    <!-- 船底三角（白） -->
+    <path
+        android:fillColor="#FCFDFC"
+        android:pathData="M 43.327,66.994 L 50.055,62.005 C 52.724,63.165 55.624,63.977 58.641,64.209 L 58.641,66.530 L 60.845,65.138 L 64.209,66.994 Z" />
+
+    <!-- 右舷（薄荷） -->
+    <path
+        android:fillColor="#A7F3D0"
+        android:pathData="M 74.883,50.288 L 55.392,58.293 L 58.641,59.453 L 58.641,56.320 L 60.729,57.945 L 69.546,54.696 L 63.977,65.254 L 66.298,66.530 Z" />
+
+    <!-- 左舷 + 白色右向箭头（一条连续路径） -->
+    <path
+        android:fillColor="#FCFDFC"
+        android:pathData="M 33.117,50.288 L 41.702,66.530 L 49.127,61.193 L 46.807,60.265 L 42.398,63.513 L 37.758,54.696 L 52.608,60.729 C 55.160,61.773 57.712,62.353 60.033,62.469 L 60.033,65.138 L 65.370,61.193 L 60.033,57.248 L 60.033,59.801 C 57.712,59.685 55.392,59.105 53.072,58.177 Z" />
+</vector>

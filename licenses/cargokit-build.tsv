@@ -1,0 +1,25 @@
+Package	Version	License(s) identified	Files checked	Package license
+adaptive_number	1.0.0	BSD-3-Clause	LICENSE	https://pub.dev/packages/adaptive_number/versions/1.0.0/license
+args	2.4.2	BSD-3-Clause	LICENSE	https://pub.dev/packages/args/versions/2.4.2/license
+async	2.13.1	BSD-3-Clause	LICENSE	https://pub.dev/packages/async/versions/2.13.1/license
+collection	1.18.0	BSD-3-Clause	LICENSE	https://pub.dev/packages/collection/versions/1.18.0/license
+convert	3.1.1	BSD-3-Clause	LICENSE	https://pub.dev/packages/convert/versions/3.1.1/license
+crypto	3.0.3	BSD-3-Clause	LICENSE	https://pub.dev/packages/crypto/versions/3.0.3/license
+ed25519_edwards	0.3.1	Apache-2.0	LICENSE	https://pub.dev/packages/ed25519_edwards/versions/0.3.1/license
+fixnum	1.1.1	BSD-3-Clause	LICENSE	https://pub.dev/packages/fixnum/versions/1.1.1/license
+github	9.17.0	MIT	LICENSE	https://pub.dev/packages/github/versions/9.17.0/license
+hex	0.2.0	MIT	COPYING, LICENSE	https://pub.dev/packages/hex/versions/0.2.0/license
+http	1.1.0	BSD-3-Clause	LICENSE	https://pub.dev/packages/http/versions/1.1.0/license
+http_parser	4.0.2	BSD-3-Clause	LICENSE	https://pub.dev/packages/http_parser/versions/4.0.2/license
+json_annotation	4.12.0	BSD-3-Clause	LICENSE	https://pub.dev/packages/json_annotation/versions/4.12.0/license
+logging	1.2.0	BSD-3-Clause	LICENSE	https://pub.dev/packages/logging/versions/1.2.0/license
+meta	1.19.0	BSD-3-Clause	LICENSE	https://pub.dev/packages/meta/versions/1.19.0/license
+path	1.8.0	BSD-3-Clause	LICENSE	https://pub.dev/packages/path/versions/1.8.0/license
+petitparser	5.4.0	MIT	LICENSE	https://pub.dev/packages/petitparser/versions/5.4.0/license
+source_span	1.10.0	BSD-3-Clause	LICENSE	https://pub.dev/packages/source_span/versions/1.10.0/license
+string_scanner	1.4.1	BSD-3-Clause	LICENSE	https://pub.dev/packages/string_scanner/versions/1.4.1/license
+term_glyph	1.2.2	BSD-3-Clause	LICENSE	https://pub.dev/packages/term_glyph/versions/1.2.2/license
+toml	0.14.0	MIT	LICENSE	https://pub.dev/packages/toml/versions/0.14.0/license
+typed_data	1.4.0	BSD-3-Clause	LICENSE	https://pub.dev/packages/typed_data/versions/1.4.0/license
+version	3.0.0	BSD-3-Clause	LICENSE	https://pub.dev/packages/version/versions/3.0.0/license
+yaml	3.1.2	MIT	LICENSE	https://pub.dev/packages/yaml/versions/3.1.2/license

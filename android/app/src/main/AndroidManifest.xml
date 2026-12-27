@@ -1,0 +1,176 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission
+        android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.ACCESS_COARSE_LOCATION"
+        android:maxSdkVersion="32" />
+
+    <!-- 接收文件要常驻，必须前台服务；Android 14 起还要声明具体类型。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+
+    <!-- Android 13+ 弹通知需要运行时授权，没有就只能靠应用内对话框。 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!--
+        蓝牙（SPP/RFCOMM）通道。
+        本方案里手机当服务端、电脑当客户端连进来，所以**不需要**
+        BLUETOOTH_ADVERTISE（那是 LE 广播用的）。
+
+        Android 12（API 31）起这两个权限变成运行时授权，装完要用户点同意：
+        - BLUETOOTH_CONNECT：连接已配对设备、读设备名
+        - BLUETOOTH_SCAN：查询已配对设备列表（本方案不做主动扫描发现，
+          只在系统已配对的基础上列出来，所以不需要 neverForLocation）
+
+        Android 11 及以下用老权限，声明时用 maxSdkVersion 限住。
+    -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+
+    <!-- 蓝牙是可选功能：没有蓝牙的设备照样能用 WiFi 传输。 -->
+    <uses-feature
+        android:name="android.hardware.bluetooth"
+        android:required="false" />
+
+    <!--
+        包可见性。Android 11 起应用之间默认互相看不见，判断依据是对方声明的
+        intent-filter。这里把本应用能接的分享类型显式公布一遍，让系统在
+        queryIntentActivities 里把我们算成「能接收图片/文件的应用」的候选。
+        对 QQ 这类自绘分享面板有没有用取决于它自己怎么查，但声明本身无害。
+    -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND_MULTIPLE" />
+            <data android:mimeType="*/*" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:usesCleartextTraffic="true"
+        android:theme="@style/Theme.LocalSendLite">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.LocalSendLite">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!--
+                任何 App 的「分享」里都能选到本应用，文件直接落进中转站。
+
+                这里刻意把常用类型一条条列出来，而不是只写 "*/*"：QQ、微信这类
+                自绘分享面板是按具体 MIME 去匹配候选应用的，"*/*" 通配经常被跳过
+                （实测 QQ 里分享图片时列表里根本没有本应用）。列表要覆盖常见的
+                图片、视频、音频、文档、压缩包、文本，最后一个 "*/*" 兜住其余。
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="text/*" />
+                <data android:mimeType="application/*" />
+                <data android:mimeType="font/*" />
+                <data android:mimeType="model/*" />
+                <data android:mimeType="message/*" />
+                <data android:mimeType="multipart/*" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="text/*" />
+                <data android:mimeType="application/*" />
+                <data android:mimeType="font/*" />
+                <data android:mimeType="model/*" />
+                <data android:mimeType="message/*" />
+                <data android:mimeType="multipart/*" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+
+        </activity>
+
+        <receiver android:name=".bt.BtReceiveAction" android:exported="false" />
+
+        <service
+            android:name=".receive.ReceiveService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <!-- 只有 Android 13 起才通过 values-v33 启用这个服务。 -->
+        <service
+            android:name=".realtime.WechatPasteService"
+            android:enabled="@bool/wechat_paste_available"
+            android:exported="true"
+            android:label="@string/wechat_paste_service"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            tools:targetApi="33">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/wechat_paste" />
+        </service>
+
+        <!-- 拖放可跨分屏窗口。即使手指松在其他应用里，也只允许 QQ 打开图片。 -->
+        <provider
+            android:name=".realtime.QqDragProvider"
+            android:authorities="${applicationId}.qqdrag"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/qq_drag_paths" />
+        </provider>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+    </application>
+</manifest>

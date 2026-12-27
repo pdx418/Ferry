@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<!-- Modified by Ferry Contributors for Ferry, based on LocalSend 1.18.2 (Apache-2.0). -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Ferry · 网页快传</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='116' fill='%231D6A52'/%3E%3Cpolygon fill='%23FCFDFC' points='250,148 180,260 250,290'/%3E%3Cpolygon fill='%23A7F3D0' points='262,148 262,290 332,260'/%3E%3Cpath fill='%23FCFDFC' d='M76 224 L150 364 L214 318 L194 310 L156 338 L116 262 L244 314 C266 323 288 328 308 329 L308 352 L354 318 L308 284 L308 306 C288 305 268 300 248 292 Z'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      --bg: #F2F5F3;
+      --card: #FCFDFC;
+      --fill: #E8EFEA;
+      --accent: #1D6A52;
+      --accent-hover: #165541;
+      --accent-soft: #DCECE4;
+      --on-accent-soft: #155641;
+      --text: #132820;
+      --text2: #4A6359;
+      --text3: #839990;
+      --green: #1FA36E;
+      --green-bg: #DEF4E9;
+      --red: #C94A4A;
+      --red-bg: #FBEAEA;
+      --border: rgba(20, 46, 36, 0.09);
+      --shadow: 0 2px 10px rgba(20, 46, 36, 0.05);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111715;
+        --card: #1A2320;
+        --fill: #222E2A;
+        --accent: #38A881;
+        --accent-hover: #45B88F;
+        --accent-soft: rgba(56, 168, 129, 0.16);
+        --on-accent-soft: #6AD2AD;
+        --text: #EDF4F0;
+        --text2: #9BB1A7;
+        --text3: #647B71;
+        --green: #34D399;
+        --green-bg: rgba(52, 211, 153, 0.16);
+        --red: #F87171;
+        --red-bg: rgba(248, 113, 113, 0.16);
+        --border: rgba(255, 255, 255, 0.10);
+        --shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100dvh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      line-height: 1.5;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 20px 16px calc(28px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .container {
+      width: 100%;
+      max-width: 580px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .brand-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 2px 6px;
+    }
+
+    .brand-left {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }
+
+    .brand-logo {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      flex-shrink: 0;
+      box-shadow: 0 2px 8px rgba(29, 106, 82, 0.22);
+    }
+
+    .brand-title {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.2px;
+      color: var(--text);
+      line-height: 1.15;
+    }
+
+    .brand-sub {
+      font-size: 12px;
+      color: var(--text3);
+      margin-top: 1px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--accent-soft);
+      color: var(--on-accent-soft);
+      white-space: nowrap;
+    }
+
+    .badge-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      display: inline-block;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: var(--shadow);
+      padding: 18px;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .card-title-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .card-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text);
+      margin: 0;
+    }
+
+    .count-pill {
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--fill);
+      color: var(--text2);
+      white-space: nowrap;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border: none;
+      border-radius: 10px;
+      font-family: inherit;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+
+    .btn:active {
+      transform: scale(0.98);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #FFFFFF;
+      padding: 8px 14px;
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+    }
+
+    .btn-soft {
+      background: var(--accent-soft);
+      color: var(--on-accent-soft);
+      padding: 7px 12px;
+      font-size: 12.5px;
+    }
+
+    .btn-soft:hover {
+      opacity: 0.9;
+    }
+
+    .status-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 28px 16px;
+      gap: 12px;
+    }
+
+    .spinner {
+      width: 30px;
+      height: 30px;
+      border: 3px solid var(--accent-soft);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .status-text {
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--text2);
+      margin: 0;
+    }
+
+    .status-box.is-error .status-text {
+      color: var(--red);
+    }
+
+    .pin-form {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .pin-label {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .pin-hint {
+      font-size: 12.5px;
+      color: var(--text3);
+      margin-top: -6px;
+    }
+
+    .pin-row {
+      display: flex;
+      gap: 10px;
+    }
+
+    .pin-input {
+      flex: 1;
+      min-width: 0;
+      padding: 11px 14px;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: 4px;
+      text-align: center;
+      border: 1.5px solid var(--border);
+      border-radius: 12px;
+      background: var(--fill);
+      color: var(--text);
+      outline: none;
+      font-family: inherit;
+    }
+
+    .pin-input:focus {
+      border-color: var(--accent);
+      background: var(--card);
+    }
+
+    .pin-error {
+      padding: 8px 12px;
+      border-radius: 10px;
+      background: var(--red-bg);
+      color: var(--red);
+      font-size: 13px;
+      font-weight: 500;
+    }
+
+    .file-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .file-item {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 13px;
+      background: var(--fill);
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      text-decoration: none;
+      color: var(--text);
+      transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+    }
+
+    .file-item:hover {
+      border-color: var(--accent);
+    }
+
+    .file-item:active {
+      transform: scale(0.99);
+    }
+
+    .file-ext {
+      width: 42px;
+      height: 42px;
+      border-radius: 11px;
+      background: var(--accent-soft);
+      color: var(--on-accent-soft);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.3px;
+      flex-shrink: 0;
+      text-transform: uppercase;
+    }
+
+    .file-info {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .file-name {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text);
+      word-break: break-all;
+      line-height: 1.35;
+    }
+
+    .file-meta {
+      font-size: 12px;
+      color: var(--text3);
+      margin-top: 3px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .file-dl {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 7px 12px;
+      border-radius: 9px;
+      background: var(--accent);
+      color: #FFFFFF;
+      font-size: 12.5px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+
+    .file-item.downloaded .file-dl {
+      background: var(--green-bg);
+      color: var(--green);
+    }
+
+    .text-preview-card {
+      background: var(--fill);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 13px 14px;
+      margin-bottom: 12px;
+    }
+
+    .text-preview-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text2);
+    }
+
+    .text-preview-body {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 220px;
+      overflow-y: auto;
+      font-family: inherit;
+    }
+
+    .footer {
+      margin-top: auto;
+      padding-top: 14px;
+      font-size: 12px;
+      color: var(--text3);
+      text-align: center;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+<noscript>
+  <div class="container">
+    <div class="card">请启用浏览器 JavaScript 后刷新此页面。</div>
+  </div>
+</noscript>
+
+<div class="container">
+  <header class="brand-bar">
+    <div class="brand-left">
+      <svg class="brand-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" aria-hidden="true">
+        <defs>
+          <radialGradient id="ferryBg" cx="50%" cy="46%" r="58%">
+            <stop offset="0%" stop-color="#257D61"/>
+            <stop offset="65%" stop-color="#1D6A52"/>
+            <stop offset="100%" stop-color="#165642"/>
+          </radialGradient>
+        </defs>
+        <rect width="512" height="512" rx="116" fill="url(#ferryBg)"/>
+        <path fill="#A7F3D0" d="M218 186 C198 182 182 182 169 184 L171 168 L136 193 L169 218 L169 202 C182 200 194 201 207 205 Z"/>
+        <polygon fill="#FCFDFC" points="250,148 180,260 250,290"/>
+        <polygon fill="#A7F3D0" points="262,148 262,290 332,260"/>
+        <polygon fill="#FCFDFC" points="112,223 185,235 173,254"/>
+        <polygon fill="#A7F3D0" points="400,223 327,235 339,254"/>
+        <path fill="#FCFDFC" d="M164 368 L222 325 C245 335 270 342 296 344 L296 364 L315 352 L344 368 Z"/>
+        <path fill="#A7F3D0" d="M436 224 L268 293 L296 303 L296 276 L314 290 L390 262 L342 353 L362 364 Z"/>
+        <path fill="#FCFDFC" d="M76 224 L150 364 L214 318 L194 310 L156 338 L116 262 L244 314 C266 323 288 328 308 329 L308 352 L354 318 L308 284 L308 306 C288 305 268 300 248 292 Z"/>
+      </svg>
+      <div>
+        <div class="brand-title">Ferry</div>
+        <div class="brand-sub">面对面网页快传</div>
+      </div>
+    </div>
+    <div class="badge">
+      <span class="badge-dot"></span>
+      <span>局域网直连</span>
+    </div>
+  </header>
+
+  <section id="status-card" class="card">
+    <div id="status-box" class="status-box">
+      <div id="status-spinner" class="spinner"></div>
+      <p id="status-text" class="status-text">正在连接发送方…</p>
+      <button id="retry-btn" type="button" class="btn btn-soft hidden">重新连接</button>
+    </div>
+  </section>
+
+  <section id="pin-card" class="card hidden">
+    <form id="pin-form" class="pin-form">
+      <div class="pin-label">输入 4 位 PIN 码</div>
+      <div class="pin-hint">请在发送方电脑的 Ferry 页面查看 PIN 码</div>
+      <div class="pin-row">
+        <input id="pin-input" class="pin-input" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="0000" maxlength="12" required>
+        <button type="submit" class="btn btn-primary">验证</button>
+      </div>
+      <div id="pin-error" class="pin-error hidden"></div>
+    </form>
+  </section>
+
+  <section id="files-card" class="card hidden">
+    <div class="card-header">
+      <div class="card-title-group">
+        <h2 class="card-title">可下载文件</h2>
+        <span id="files-summary" class="count-pill"></span>
+      </div>
+      <button id="download-all-btn" type="button" class="btn btn-soft hidden">全部下载</button>
+    </div>
+
+    <div id="text-preview-wrap" class="text-preview-card hidden">
+      <div class="text-preview-head">
+        <span>文本内容预览</span>
+        <button id="copy-text-btn" type="button" class="btn btn-soft">复制文本</button>
+      </div>
+      <pre id="text-preview-body" class="text-preview-body"></pre>
+    </div>
+
+    <div id="file-list" class="file-list"></div>
+  </section>
+</div>
+
+<footer class="footer">Ferry · 局域网免流量直传</footer>
+
+<script>
+  var BASE_URL = '/api/localsend/v2';
+  var i18n = {};
+  var sessionId = sessionStorage.getItem('sessionId');
+  var queryPin = null;
+  var currentDownloadUrls = [];
+
+  var queryParams = location.search.slice(1).split('&');
+  for (var i = 0; i < queryParams.length; i++) {
+    var pair = queryParams[i].split('=');
+    if (pair[0] === 'pin' && pair[1]) {
+      queryPin = decodeURIComponent(pair[1]);
+      break;
+    }
+  }
+
+  function $(id) { return document.getElementById(id); }
+
+  function showOnly(cardId) {
+    $('status-card').classList.toggle('hidden', cardId !== 'status-card');
+    $('pin-card').classList.toggle('hidden', cardId !== 'pin-card');
+    $('files-card').classList.toggle('hidden', cardId !== 'files-card');
+  }
+
+  function showLoading(text) {
+    showOnly('status-card');
+    $('status-box').classList.remove('is-error');
+    $('status-spinner').classList.remove('hidden');
+    $('retry-btn').classList.add('hidden');
+    $('status-text').innerText = text || '正在连接发送方…';
+  }
+
+  function showError(text) {
+    showOnly('status-card');
+    $('status-box').classList.add('is-error');
+    $('status-spinner').classList.add('hidden');
+    $('retry-btn').classList.remove('hidden');
+    $('status-text').innerText = text;
+  }
+
+  function showPinPrompt(errMsg) {
+    showOnly('pin-card');
+    var errEl = $('pin-error');
+    if (errMsg) {
+      errEl.innerText = errMsg;
+      errEl.classList.remove('hidden');
+    } else {
+      errEl.classList.add('hidden');
+    }
+    var input = $('pin-input');
+    input.value = '';
+    setTimeout(function () { input.focus(); }, 50);
+  }
+
+  function makeRequest(url, method, callback) {
+    var xhr = new XMLHttpRequest();
+    xhr.open(method, url, true);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState === 4) {
+        callback(xhr);
+      }
+    };
+    xhr.send();
+  }
+
+  function requestFiles(pinToUse, fromPinForm) {
+    showLoading(i18n.waiting || '正在等待发送方放行…');
+    var url = BASE_URL + '/prepare-download';
+    var qs = [];
+    if (!fromPinForm && sessionId) {
+      qs.push('sessionId=' + encodeURIComponent(sessionId));
+    }
+    if (pinToUse) {
+      qs.push('pin=' + encodeURIComponent(pinToUse));
+    }
+    if (qs.length > 0) {
+      url += '?' + qs.join('&');
+    }
+
+    makeRequest(url, 'POST', function (response) {
+      if (response.status === 401) {
+        showPinPrompt(fromPinForm ? (i18n.invalidPin || 'PIN 码不正确，请重试') : '');
+        return;
+      }
+      if (response.status === 403) {
+        showError(i18n.rejected || '对方已拒绝下载请求');
+        return;
+      }
+      if (response.status === 429) {
+        showError(i18n.tooManyAttempts || '尝试次数过多，请稍后再试');
+        return;
+      }
+      if (response.status !== 200) {
+        showError(response.status ? ('连接失败（状态码 ' + response.status + '）') : '无法连接到发送方，请确认仍连着热点');
+        return;
+      }
+      handleSuccess(response);
+    });
+  }
+
+  function handleSuccess(response) {
+    var data = JSON.parse(response.responseText);
+    var files = data.files || {};
+    sessionId = data.sessionId;
+    sessionStorage.setItem('sessionId', sessionId);
+
+    var keys = getKeys(files);
+    var totalBytes = 0;
+    for (var i = 0; i < keys.length; i++) {
+      totalBytes += (files[keys[i]].size || 0);
+    }
+
+    $('files-summary').innerText = keys.length + ' 项 · ' + formatBytes(totalBytes);
+    $('download-all-btn').classList.toggle('hidden', keys.length <= 1);
+
+    // Optional text preview if first file carries preview text
+    var firstPreview = keys.length === 1 ? files[keys[0]].preview : null;
+    if (firstPreview) {
+      $('text-preview-body').innerText = firstPreview;
+      $('text-preview-wrap').classList.remove('hidden');
+      $('copy-text-btn').onclick = function () {
+        copyText(firstPreview, $('copy-text-btn'));
+      };
+    } else {
+      $('text-preview-wrap').classList.add('hidden');
+    }
+
+    renderFileList(files, keys, sessionId);
+    showOnly('files-card');
+  }
+
+  function renderFileList(files, keys, sid) {
+    var listEl = $('file-list');
+    listEl.innerHTML = '';
+    currentDownloadUrls = [];
+
+    for (var i = 0; i < keys.length; i++) {
+      (function (fileKey, file, idx) {
+        var dlUrl = BASE_URL + '/download?sessionId=' + encodeURIComponent(sid) + '&fileId=' + encodeURIComponent(fileKey);
+        currentDownloadUrls.push(dlUrl);
+
+        var a = document.createElement('a');
+        a.className = 'file-item';
+        a.href = dlUrl;
+        a.setAttribute('download', file.fileName || '');
+
+        var ext = getFileExt(file.fileName);
+        a.innerHTML =
+          '<div class="file-ext">' + escapeHtml(ext) + '</div>' +
+          '<div class="file-info">' +
+            '<div class="file-name">' + escapeHtml(file.fileName) + '</div>' +
+            '<div class="file-meta"><span>#' + (idx + 1) + '</span><span>' + formatBytes(file.size || 0) + '</span></div>' +
+          '</div>' +
+          '<div class="file-dl">' +
+            '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>' +
+            '<span>下载</span>' +
+          '</div>';
+
+        a.addEventListener('click', function () {
+          a.classList.add('downloaded');
+          var label = a.querySelector('.file-dl span');
+          if (label) label.innerText = '已开始';
+        });
+
+        listEl.appendChild(a);
+      })(keys[i], files[keys[i]], i);
+    }
+  }
+
+  $('download-all-btn').addEventListener('click', function () {
+    for (var i = 0; i < currentDownloadUrls.length; i++) {
+      (function (url, delay) {
+        setTimeout(function () {
+          var iframe = document.createElement('iframe');
+          iframe.style.display = 'none';
+          iframe.src = url;
+          document.body.appendChild(iframe);
+          setTimeout(function () {
+            if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+          }, 15000);
+        }, delay);
+      })(currentDownloadUrls[i], i * 450);
+    }
+  });
+
+  $('pin-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var pin = $('pin-input').value.trim();
+    if (!pin) return;
+    requestFiles(pin, true);
+  });
+
+  $('retry-btn').addEventListener('click', function () {
+    requestFiles(queryPin, false);
+  });
+
+  function copyText(text, btn) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        btn.innerText = '已复制';
+        setTimeout(function () { btn.innerText = '复制文本'; }, 1600);
+      });
+    } else {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); btn.innerText = '已复制'; } catch (_) {}
+      document.body.removeChild(ta);
+      setTimeout(function () { btn.innerText = '复制文本'; }, 1600);
+    }
+  }
+
+  function getFileExt(name) {
+    if (!name) return 'FILE';
+    var dot = name.lastIndexOf('.');
+    if (dot <= 0 || dot === name.length - 1) return 'FILE';
+    var ext = name.slice(dot + 1);
+    return ext.length > 4 ? ext.slice(0, 4) : ext;
+  }
+
+  function escapeHtml(text) {
+    if (text === null || text === undefined) return '';
+    return String(text).replace(/[&<>"']/g, function (m) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[m];
+    });
+  }
+
+  function formatBytes(bytes) {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+  }
+
+  function getKeys(obj) {
+    var keys = [];
+    for (var k in obj) {
+      if (Object.prototype.hasOwnProperty.call(obj, k)) keys.push(k);
+    }
+    return keys;
+  }
+
+  makeRequest('/i18n.json', 'GET', function (res) {
+    if (res.status === 200) {
+      try { i18n = JSON.parse(res.responseText); } catch (_) {}
+    }
+    requestFiles(queryPin, false);
+  });
+</script>
+</body>
+</html>

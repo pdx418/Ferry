@@ -1,0 +1,39 @@
+Ferry
+Copyright 2026 Ferry Contributors
+
+Ferry 的原创代码按 Apache License 2.0 提供，全文见 LICENSE。
+Ferry 品牌图标按 BRANDING.md 单独授权。第三方材料保留原有权利。
+
+LocalSend 1.18.2
+Copyright 2022-2026 Tien Do Nam
+https://github.com/localsend/localsend/tree/v1.18.2
+
+Ferry Contributors 在 LocalSend 的基础上修改了 Windows 应用、传输核心、
+Flutter 与 Rust 桥接、网页分享、界面、翻译、测试和构建配置。Android 客户端
+复用了改写后的网页分享模板。上游许可保存在 desktop/LICENSE。
+本项目独立维护，与 LocalSend 官方发布的应用有区别。
+
+下列上游图标文件已经由 Ferry Contributors 换成 Ferry 图标。
+desktop/app/assets/img/logo-128.png
+desktop/app/assets/img/logo-256.png
+desktop/app/assets/img/logo-32-black.png
+desktop/app/assets/img/logo-32-white.png
+desktop/app/assets/img/logo-32.png
+desktop/app/assets/img/logo-512-white.png
+desktop/app/assets/img/logo-512.png
+desktop/app/assets/img/logo.ico
+desktop/app/windows/runner/resources/app_icon.ico
+
+typed_isolates
+Copyright 2026 Tien Do Nam
+许可原文见 desktop/packages/typed_isolates/LICENSE。
+
+Cargokit
+Copyright 2022 Matej Knopp
+原许可文本见 desktop/packages/localsend_isolates/rust_builder/cargokit/LICENSE。
+Ferry 修改了 Windows 启动脚本，以支持使用已缓存的依赖构建。
+
+Gradle Wrapper 8.14.3
+启动脚本保留原作者声明，JAR 内附 META-INF/LICENSE。
+
+第三方组件及分发注意事项见 THIRD_PARTY_NOTICES.md。

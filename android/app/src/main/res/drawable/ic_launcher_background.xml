@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ferry 图标底色：青黛森林绿 #1D6A52。
+     自适应图标的背景层用纯色（渐变只用在桌面 PNG / .ico 上，
+     因为系统会对背景层做平铺/裁切，渐变会露接缝）。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#1D6A52" />
+</shape>

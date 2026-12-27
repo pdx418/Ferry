@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 正式版与原调试版可共存。调试版通过独立资源标明用途。 -->
+    <string name="app_name">Ferry</string>
+    <string name="wechat_paste_service">Ferry 微信贴上与 QQ 拖图</string>
+    <string name="wechat_paste_description">手动复制 Ferry「实时」图片后，点微信聊天输入框可「贴上」。切到 QQ 会显示缩略图，轻点关闭，拖入聊天松手可能直接发送。服务根据应用切换显示或隐藏浮窗，不读取聊天记录或输入文字，可随时在此关闭。</string>
+    <string name="wechat_paste">贴上</string>
+    <string name="qq_drag_caption">松手即发</string>
+    <string name="qq_drag_hint">拖入 QQ 聊天，松手可能直接发送。轻点关闭</string>
+</resources>

@@ -10,8 +10,9 @@
   <a href="#下载安装">下载安装</a> ·
   <a href="#特色功能演示">特色功能演示</a> ·
   <a href="guide/README.md">图文教程</a> ·
+  <a href="BUILD.md">编译教程</a> ·
   <a href="CHANGELOG.md">更新日志</a> ·
-  <a href="THIRD_PARTY.md">许可与致谢</a>
+  <a href="#开源与许可">开源与许可</a>
 </p>
 
 <p align="center">
@@ -30,7 +31,7 @@ Ferry 在 Windows 电脑和 Android 手机之间互传文件、文件夹、文�
 | Windows x64 | `Windows-x64.zip` 结尾的便携包 | 完整解压，双击 `Ferry.exe`。 |
 | Android 8.0 及以上 | `Android.apk` 结尾的正式包 | 在手机上打开 APK，按提示安装。 |
 
-Windows 版尚未进行代码签名。可用同一版本的 `SHA256SUMS.txt` 核对下载文件。GitHub 自动生成的 **Source code** 归档只含介绍和图文资料。
+Windows 版尚未进行代码签名。可用同一版本的 `SHA256SUMS.txt` 核对这两个安装包。想自己编译，请看[获取源码与构建步骤](BUILD.md)。
 
 **第一次传文件**　两端连入同一个局域网，打开 Ferry，开启接收。选好文件，在附近设备中核对接收方后点「发送」。对方如收到确认提示，检查来源后点接收。
 
@@ -95,8 +96,27 @@ Windows 版尚未进行代码签名。可用同一版本的 `SHA256SUMS.txt` 核
 
 </details>
 
+## 从源码构建
+
+| 客户端 | 代码入口 | 主要工具 |
+| --- | --- | --- |
+| Android | [手机应用](android/app/src/main/) · [单元测试](android/app/src/test/) | Kotlin、Jetpack Compose、JDK 17、Android SDK 36 |
+| Windows x64 | [桌面界面](desktop/app/lib/) · [传输核心](desktop/packages/core/) · [Flutter 与 Rust 桥接](desktop/packages/localsend_isolates/) | Flutter 3.41.9、Rust 1.97.1、Visual Studio 2022 |
+
+[编译教程](BUILD.md)包括环境准备、双端命令、输出位置和常见问题。只编译一端也请保留仓库根目录的许可文件和 `licenses/`。
+
+**获取 v0.5.0 对应源码**　[下载双端源码 ZIP](https://github.com/pdx418/Ferry/releases/download/v0.5.0/Ferry-0.5.0-source.zip)。该版本先发布安装包，随后公开源码，因此 GitHub 在旧标签下自动生成的两个 **Source code** 归档只含当时的介绍和演示资料。最新代码可直接从本仓库的 `main` 分支获取。
+
+## 开源与许可
+
+Ferry 独立维护。Windows 端基于 [LocalSend 1.18.2](https://github.com/localsend/localsend/tree/v1.18.2) 修改，Android 端使用原生 Kotlin 和 Jetpack Compose，网页分享复用了改写后的 LocalSend 模板。
+
+- **代码**　Ferry 原创代码使用 [Apache License 2.0](LICENSE)，允许按条款使用、修改、商用和再分发。分发时请附带许可证，保留适用的[署名与声明](NOTICE)，并标明修改过的文件。
+- **第三方组件**　上游代码、依赖、字体和图标各自遵循对应许可。详见[许可与致谢](THIRD_PARTY.md)和[第三方来源清单](THIRD_PARTY_NOTICES.md)。
+- **品牌**　纸船图标的使用范围见[品牌说明](BRANDING.md)。可以保留说明进行复刻和本地构建。对外发布自己的版本时，请更换图标与品牌，或先取得授权。
+
+欢迎通过 [Issues](https://github.com/pdx418/Ferry/issues) 反馈问题。请写明平台、版本、连接方式、复现步骤和实际结果。贴图或日志前，请遮盖地址、设备名、文件路径和消息内容。提交代码时请附上验证步骤，不要提交签名密钥、设备身份或本地配置。
+
 ---
 
 截图和动图用 Ferry v0.5.0 实际界面演示。设备名、文件和消息均为示例，IP 已遮挡。
-
-Ferry 独立维护，Windows 端基于 [LocalSend](https://github.com/localsend/localsend) 修改。本仓库提供应用介绍、使用教程与版本下载，应用源码暂未公开。

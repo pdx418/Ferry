@@ -8,7 +8,9 @@ Ferry 的 Windows 端基于 LocalSend 1.18.2 修改，涉及界面、设备发�
 
 - LocalSend、typed_isolates 由 Tien Do Nam 及贡献者开发，使用 [Apache License 2.0](Apache-2.0.txt)。
 - Cargokit 由 Matej Knopp 及贡献者开发。原有 MIT 和 Apache-2.0 许可声明随相关材料保留。
-- Ferry 原创代码使用 Apache-2.0。应用源码暂未在此仓库提供。第三方材料遵循各自许可。
+- Ferry 原创代码使用 [Apache-2.0](LICENSE)。[Android 源码](android/) 和 [Windows 源码](desktop/) 均可按[编译教程](BUILD.md)构建。第三方材料遵循各自许可。
+
+再分发前，请核对 [NOTICE](NOTICE) 和[第三方来源与许可](THIRD_PARTY_NOTICES.md)。保留适用的版权与署名声明，在修改的文件中注明改动。依赖的版本和许可记录在 [licenses/](licenses/)。
 
 ## 在哪里查阅完整声明
 
@@ -21,6 +23,6 @@ Windows 包涉及的未修改 MPL-2.0 组件有单独的[对应版本源码下�
 
 ## Ferry 品牌
 
-Ferry 纸船图标及其变体保留权利。介绍、评测和引用 Ferry 时可以使用原图标并注明来源。发行自己的应用或修改版时请更换品牌与图标。如需沿用 Ferry 品牌图标发行，请先取得许可。完整品牌说明见安装包内的 `BRANDING.md`。
+Ferry 纸船图标及其变体保留权利。介绍、评测和引用 Ferry 时可以使用原图标并注明来源。发行自己的应用或修改版时请更换品牌与图标。如需沿用 Ferry 品牌图标发行，请先取得许可。完整说明见 [BRANDING.md](BRANDING.md)。
 
 [返回 Ferry 首页](README.md)
