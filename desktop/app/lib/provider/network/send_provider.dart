@@ -10,6 +10,7 @@ import 'package:localsend_app/pages/home_page.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/pages/progress_page.dart';
 import 'package:localsend_app/pages/send_page.dart';
+import 'package:localsend_app/provider/animation_provider.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
 import 'package:localsend_app/provider/file_transfer_provider.dart';
 import 'package:localsend_app/provider/http_provider.dart';
@@ -180,7 +181,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
       // ignore: use_build_context_synchronously, unawaited_futures
       Routerino.context.push(
         () => SendPage(showAppBar: false, closeSessionOnClose: true, sessionId: sessionId),
-        transition: RouterinoTransition.fade(),
+        transition: transferTransition,
       );
     }
 
@@ -451,7 +452,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
         Routerino.context
             .pushAndRemoveUntil(
               removeUntil: HomePage,
-              transition: RouterinoTransition.fade(),
+              transition: transferTransition,
               // immediately is not possible: https://github.com/flutter/flutter/issues/121910
               builder: () => ProgressPage(
                 showAppBar: background,

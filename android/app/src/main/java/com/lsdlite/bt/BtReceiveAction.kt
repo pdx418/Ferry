@@ -10,6 +10,7 @@ import android.net.Uri
 import androidx.core.app.NotificationCompat
 import com.lsdlite.MainActivity
 import com.lsdlite.R
+import com.lsdlite.realtime.PrivateText
 
 /** 蓝牙可独立于局域网接收服务运行。每个通知操作只对对应请求有效。 */
 class BtReceiveAction : BroadcastReceiver() {
@@ -38,10 +39,12 @@ class BtReceiveAction : BroadcastReceiver() {
                     .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), flags,
             )
             manager.createNotificationChannel(NotificationChannel(CHANNEL, "接收请求", NotificationManager.IMPORTANCE_HIGH))
+            val sender = PrivateText.display(request.senderAlias, "已连接设备")
+            val file = PrivateText.display(request.files.first().name, "文件名已隐藏")
             val notice = NotificationCompat.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_receive)
-                .setContentTitle("${request.senderAlias} 想通过蓝牙发来 ${request.files.size} 个文件")
-                .setContentText(request.files.first().name.substringAfterLast('/'))
+                .setContentTitle("${sender} 想通过蓝牙发来 ${request.files.size} 个文件")
+                .setContentText(file.substringAfterLast('/'))
                 .setContentIntent(open).setTimeoutAfter(timeout).setAutoCancel(true)
                 .addAction(0, "拒绝", decision(false))
                 .addAction(0, "接受", decision(true))

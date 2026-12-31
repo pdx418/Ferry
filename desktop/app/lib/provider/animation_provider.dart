@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
@@ -26,9 +27,12 @@ final animationProvider = ViewProvider<bool>((ref) {
   return animations;
 }, debugLabel: 'animationProvider');
 
+/// The Windows page theme owns both ordinary navigation and transfer details.
+RouterinoTransition get transferTransition => defaultTargetPlatform == TargetPlatform.windows ? Routerino.transition : RouterinoTransition.fade();
+
 void setDefaultRouteTransition() {
-  // use the "slide" transition for desktop
-  if (checkPlatformIsDesktop()) {
+  // Windows gets its opaque page entrance from the application theme.
+  if (checkPlatformIsDesktop() && defaultTargetPlatform != TargetPlatform.windows) {
     Routerino.transition = RouterinoTransition.cupertino;
   } else {
     Routerino.transition = RouterinoTransition.material;

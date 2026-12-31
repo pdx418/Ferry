@@ -8,6 +8,7 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Log
+import androidx.core.net.toUri
 import com.lsdlite.mime.MimeTypes
 import com.lsdlite.prefs.SettingsStore
 import java.io.File
@@ -54,6 +55,16 @@ interface Saver {
             val tree = store.saveTreeUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
             if (tree != null) {
                 runCatching { TreeSaver(context, tree) }.getOrNull()?.let { return it }
+            }
+            return forAcceptedTree(context, null)
+        }
+
+        /** 远程接收可能跨重启。只用确认时选定的目录，权限变化时交由用户重新选择。 */
+        internal fun forAcceptedTree(context: Context, tree: String?): Saver {
+            if (tree != null) {
+                val uri = tree.toUri()
+                require(uri.scheme == "content" && DocumentsContract.isTreeUri(uri))
+                return TreeSaver(context, uri)
             }
             return if (Build.VERSION.SDK_INT >= 29) {
                 MediaStoreSaver(context)
@@ -203,7 +214,15 @@ private class MediaStoreSaver(private val context: Context) : Saver {
             Log.w("LsSaver", "MediaStore 拒绝写入，改用应用目录：" + e.message)
             return fallback.open(relativePath, mimeType)
         } ?: return fallback.open(relativePath, mimeType)
-        val out = resolver.openOutputStream(uri) ?: return fallback.open(relativePath, mimeType)
+        val out = try {
+            resolver.openOutputStream(uri) ?: run {
+                runCatching { resolver.delete(uri, null, null) }
+                return fallback.open(relativePath, mimeType)
+            }
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
 
         // 走到这里说明 MediaStore 成功了，标志要改回来
         usedFallback = false

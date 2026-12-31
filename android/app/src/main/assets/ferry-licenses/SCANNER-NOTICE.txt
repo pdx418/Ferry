@@ -1,0 +1,12 @@
+Android QR code scanning and display
+
+ZXing Android Embedded 4.3.0
+Copyright ZXing authors and Journey Mobile, Inc.
+https://central.sonatype.com/artifact/com.journeyapps/zxing-android-embedded/4.3.0
+
+ZXing Core 3.5.3
+Copyright ZXing authors
+https://central.sonatype.com/artifact/com.google.zxing/core/3.5.3
+
+Both libraries are included unmodified under the Apache License, Version 2.0.
+See SCANNER-LICENSE.txt in this directory.

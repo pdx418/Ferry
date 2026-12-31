@@ -23,6 +23,7 @@ import com.lsdlite.mime.MimeTypes
 import com.lsdlite.model.Device
 import com.lsdlite.model.Favorite
 import com.lsdlite.model.PickedFile
+import com.lsdlite.model.MessageSource
 import com.lsdlite.model.StagedFile
 import com.lsdlite.net.Discovery
 import com.lsdlite.net.HttpTransport
@@ -35,6 +36,7 @@ import com.lsdlite.protocol.FileDto
 import com.lsdlite.protocol.Proto
 import com.lsdlite.protocol.TextShareHelper
 import com.lsdlite.realtime.RealtimeMessage
+import com.lsdlite.realtime.PrivateText
 import com.lsdlite.realtime.RealtimeStore
 import com.lsdlite.realtime.RealtimeType
 import com.lsdlite.receive.ClipboardIncoming
@@ -43,6 +45,15 @@ import com.lsdlite.receive.ReceiveProgress
 import com.lsdlite.receive.ReceiveServer
 import com.lsdlite.receive.ReceiveService
 import com.lsdlite.receive.Saver
+import com.lsdlite.remote.RemoteController
+import com.lsdlite.remote.RemoteFailure
+import com.lsdlite.remote.RemoteLocal
+import com.lsdlite.remote.RemotePeer
+import com.lsdlite.remote.RemoteState
+import com.lsdlite.remote.newClientId
+import com.lsdlite.remote.remoteHint
+import com.lsdlite.remote.retryClientId
+import com.lsdlite.remote.retryStatus
 import com.lsdlite.staging.StagedAdd
 import com.lsdlite.staging.StagingStore
 import kotlinx.coroutines.Dispatchers
@@ -127,6 +138,7 @@ data class UiState(
     val outbox: OutboxState = OutboxState(),
     val readyKeys: Set<String> = emptySet(),
     val outgoingId: String? = null,
+    val approvedRetryIds: Set<String> = emptySet(),
     val favorites: List<Favorite> = emptyList(),
     /** 中转站里的文件，跨重启保留。 */
     val staged: List<StagedFile> = emptyList(),
@@ -151,6 +163,8 @@ data class UiState(
     /** 本次运行期间在「实时」页手动选中的目标 key（仅存内存，退出杀后台重开后重置为自动优先局域网）。 */
     val realtimeManualTargetKey: String? = null,
     val realtimeCopyFeedback: RealtimeCopyFeedback? = null,
+    val remote: RemoteState = RemoteState(),
+    val remoteLocal: RemoteLocal = RemoteLocal(),
 ) {
     val totalBytes: Long get() = files.sumOf { it.size }
     val isEmptySelection: Boolean get() = files.isEmpty()
@@ -195,6 +209,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
+    internal val remote = RemoteController(app, viewModelScope, settings, outbox, identity.fingerprint, ::showMessage)
+    // 引擎接受重试到下一帧快照之间，也不能再次点击或切到另一条通道重发。
+    private val submittedRetries = mutableMapOf<String, String>()
     internal val migration = MigrationController(app, viewModelScope, settings) {
         _state.update { it.copy(favorites = settings.favorites) }
     }
@@ -220,6 +237,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         mirrorStaging()
         mirrorBluetooth()
         mirrorRealtime()
+        viewModelScope.launch {
+            remote.state.collect { data ->
+                submittedRetries.entries.removeAll { (_, task) -> !data.deployed || data.tasks.any { it.id == task } }
+                _state.update { it.copy(remote = data) }
+            }
+        }
+        viewModelScope.launch { remote.local.collect { data -> _state.update { it.copy(remoteLocal = data) } } }
+        remote.start()
         watchOutbox()
         LanHeartbeat.attach(refreshFromService)
         registerNetworkCallback()
@@ -517,8 +542,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return BtController.canSend() && key == "bt:" + link.peerAddress.ifBlank { link.peerName }
     }
 
-    fun sendRealtimeImageToBluetooth(uri: Uri, displayName: String, caption: String, peerName: String) {
-        val btKey = "bt:" + _state.value.btLink.peerAddress.ifBlank { peerName }
+    fun sendRealtimeImageToBluetooth(uri: Uri, displayName: String, caption: String, peerName: String, expected: String? = null) {
+        val btKey = expected ?: ("bt:" + _state.value.btLink.peerAddress.ifBlank { peerName })
         if (_state.value.busy) return
         _state.update { it.copy(busy = true) }
         viewModelScope.launch(Dispatchers.IO) {
@@ -546,7 +571,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val err = if (!sameBtPeer(btKey)) {
                 "蓝牙还没连上电脑"
             } else {
-                runCatching { BtEngine.sendRealtimeImage(ctx, stored, ext, caption) }
+                runCatching { BtEngine.sendRealtimeImage(ctx, stored, ext, caption, btKey) }
                     .getOrElse { it.message ?: it.javaClass.simpleName }
             }
             withContext(Dispatchers.Main) {
@@ -559,10 +584,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun resendRealtimeMessage(msg: RealtimeMessage, device: Device?, btPeerName: String?) {
+    fun resendRealtimeMessage(msg: RealtimeMessage, device: Device?, btPeerName: String?, expectedBt: String? = null) {
         if (msg.failed) {
-            if (_state.value.busy) return
-            val key = device?.let { "wifi:" + it.key } ?: ("bt:" + _state.value.btLink.peerAddress.ifBlank { btPeerName.orEmpty() })
+            if (_state.value.busy || handlePreviousRetry(msg, null)) return
+            val key = device?.let { "wifi:" + it.key } ?: expectedBt ?:
+                ("bt:" + _state.value.btLink.peerAddress.ifBlank { btPeerName.orEmpty() })
             fun record(err: String?) {
                 RealtimeStore.updateMessageStatus(
                     msg.id, failed = err != null, errorMessage = err,
@@ -591,7 +617,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 ?.let { it.message ?: it.javaClass.simpleName }
                         btPeerName != null ->
                             if (!sameBtPeer(key)) "蓝牙连接已变化"
-                            else runCatching { BtEngine.sendRealtimeImage(ctx, file, ext, msg.text) }
+                            else runCatching { BtEngine.sendRealtimeImage(ctx, file, ext, msg.text, key) }
                                 .getOrElse { it.message ?: it.javaClass.simpleName }
                         else -> "当前没有在线设备"
                     }
@@ -609,7 +635,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 ?.let { it.message ?: it.javaClass.simpleName }
                         btPeerName != null ->
                             if (!sameBtPeer(key)) "蓝牙连接已变化"
-                            else BtEngine.sendClipboard(getApplication(), body)
+                            else BtEngine.sendClipboard(getApplication(), body, key)
                         else -> "当前没有在线设备"
                     }
                     withContext(Dispatchers.Main) { record(err) }
@@ -629,11 +655,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (device != null) {
                 sendRealtimeImageToDevice(uri, msg.imageName ?: file.name, msg.text, device)
             } else if (btPeerName != null) {
-                sendRealtimeImageToBluetooth(uri, msg.imageName ?: file.name, msg.text, btPeerName)
+                sendRealtimeImageToBluetooth(uri, msg.imageName ?: file.name, msg.text, btPeerName, expectedBt)
             }
         } else {
             if (device != null) sendClipboardToDevice(msg.text, device)
-            else if (btPeerName != null) sendClipboardToBluetooth(msg.text)
+            else if (btPeerName != null) sendClipboardToBluetooth(msg.text, expectedBt)
         }
     }
 
@@ -739,7 +765,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * 「还没连上电脑」；或者反过来，镜像说已连接、实际 channel 已经没了，
      * 于是把一条本来能用的链路也一起拆掉。
      */
-    fun sendViaBluetooth() {
+    fun sendViaBluetooth(expected: String? = null) {
         val all = _state.value.files
         if (all.isEmpty()) {
             _state.update { it.copy(message = "先选文件或剪贴板") }
@@ -750,6 +776,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val link = BtController.link.value
+        if (expected != null && expected != "bt:" + link.peerAddress) {
+            showMessage("蓝牙设备已改变，请重新选择")
+            return
+        }
         startBatch(Recipient("bt:" + link.peerAddress, link.peerName), all)
     }
 
@@ -1179,6 +1209,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun addText(text: String) {
         val body = text.trim()
         if (body.isEmpty()) return
+        if (PrivateText.detected(body)) return showMessage(PrivateText.QUEUE_HINT)
         viewModelScope.launch(Dispatchers.IO) {
             val dir = java.io.File(getApplication<Application>().cacheDir, "text-share").apply { mkdirs() }
             val stamp = java.text.SimpleDateFormat("MMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
@@ -1207,8 +1238,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 把纯文字剪贴板放进待发队列（覆盖旧的剪贴板条目，但不丢已有文件）。 */
-    fun addClipboardToQueue(text: String) {
+    fun addClipboardToQueue(text: String, source: MessageSource = MessageSource.CLIPBOARD) {
         val body = text.trim()
+        if (PrivateText.detected(body)) return showMessage(PrivateText.QUEUE_HINT)
         if (body.isEmpty()) {
             _state.update { it.copy(message = "剪贴板里没有文字内容") }
             return
@@ -1219,10 +1251,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             size = bytes.size.toLong(),
             relativeName = TextShareHelper.CLIPBOARD_MARKER_FILENAME,
             clipboardText = body,
+            textSource = source,
         )
         _state.update { s ->
             val kept = s.files.filter { it.clipboardText == null }
-            s.copy(files = listOf(item) + kept, message = "剪贴板已加入待发，点电脑即直接弹窗")
+            s.copy(files = listOf(item) + kept, message = item.displayName + "已加入待发，请选择设备")
         }
     }
 
@@ -1268,20 +1301,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun sendClipboardToBluetooth(text: String) {
+    fun sendClipboardToBluetooth(text: String, expected: String? = null) {
         val body = text.trim()
         if (body.isEmpty()) return
         if (_state.value.busy) return
         val link = _state.value.btLink
         val peerName = link.peerName.ifBlank { "蓝牙电脑" }
-        val btKey = "bt:" + link.peerAddress.ifBlank { peerName }
+        val btKey = expected ?: ("bt:" + link.peerAddress.ifBlank { peerName })
         if (!BtController.canSend()) {
             RealtimeStore.addOutgoingText(peerName, "蓝牙", body, failed = true, errorMessage = "蓝牙还没连上电脑", targetKey = btKey)
             return
         }
         _state.update { it.copy(busy = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            val err = if (!sameBtPeer(btKey)) "蓝牙连接已变化" else BtEngine.sendClipboard(getApplication(), body)
+            val err = if (!sameBtPeer(btKey)) "蓝牙连接已变化" else BtEngine.sendClipboard(getApplication(), body, btKey)
             withContext(Dispatchers.Main) {
                 RealtimeStore.addOutgoingText(
                     peerName, "蓝牙", body, failed = err != null, errorMessage = err, targetKey = btKey,
@@ -1341,6 +1374,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun send(device: Device) {
         sendFiles(_state.value.files, device)
+    }
+
+    /** 设备发现可能滞后。仅在尚未发送任何正文之前，允许从不可达的 LAN 改走已确认的远程通道。 */
+    internal fun withPairedRoute(peer: RemotePeer, device: Device, deliver: (Device?) -> Unit) {
+        if (_state.value.busy) return
+        if (remote.state.value.find(peer.key)?.matches(device) != true) return showMessage("原设备绑定已变化")
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            val lan = try {
+                withContext(Dispatchers.IO) { verified(Recipient.lan(device))?.device() }
+            } finally {
+                _state.update { it.copy(busy = false) }
+            }
+            val current = remote.state.value.find(peer.key)
+            if (current == null || lan != null && !current.matches(lan)) {
+                showMessage("设备绑定已变化，请重新选择")
+            } else deliver(lan)
+        }
+    }
+
+    internal fun sendPairedLocal(peer: RemotePeer, device: Device, snapshot: List<PickedFile>, saved: () -> Unit) {
+        withPairedRoute(peer, device) { lan ->
+            if (lan != null) sendFiles(snapshot, lan) else sendRemote(peer, snapshot, saved = saved)
+        }
+    }
+
+    internal fun sendStagedByBluetooth(file: StagedFile, expected: String) {
+        if (!sameBtPeer(expected)) return showMessage("蓝牙连接已变化，请重新选择")
+        startBatch(Recipient(expected, _state.value.btLink.peerName), StagingStore.toPickedFiles(listOf(file)))
     }
 
     /** 把中转站里挑中的几个文件发出去。中转站本身不清空，回头还能再发。 */
@@ -1512,6 +1574,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setAutomatic(to: Recipient, enabled: Boolean) = outboxAction {
+        if (enabled && to.remote && remote.state.value.find(to.key) == null) {
+            showMessage("原设备已解绑，请重新选择")
+            return@outboxAction
+        }
         outbox.change { old ->
             val others = old.automatic.filterNot { it.key == to.key }
             old.copy(automatic = if (enabled && to.canAuto) others + to else others)
@@ -1519,15 +1585,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun revoke(job: Outgoing) {
-        if (_state.value.busy) return
+        if (_state.value.busy || job !in outbox.state.value.jobs) return
+        setApprovedRetries(approvedRetries.filterNot { it.id == job.id })
+        if (job.remoteId.isNotBlank() && remote.state.value.tasks.any { it.id == job.remoteId && !it.terminal }) {
+            remote.action("cancel", job.remoteId)
+            return
+        }
         _state.update { it.copy(busy = true) }
         outboxAction {
             try { outbox.replace(job.id, null) } finally { _state.update { it.copy(busy = false) } }
         }
     }
 
-    fun enqueue(to: Recipient, files: List<PickedFile>, text: String, image: Boolean, saved: () -> Unit) {
+    fun enqueue(to: Recipient, files: List<PickedFile>, text: String, image: Boolean, saved: () -> Unit,
+                source: MessageSource = MessageSource.REALTIME) {
         if (_state.value.busy) return
+        if (PrivateText.detected(text) || files.any { PrivateText.detected(it.clipboardText.orEmpty()) }) {
+            return showMessage(PrivateText.QUEUE_HINT)
+        }
+        if (to.remote && remote.state.value.find(to.key) == null) {
+            showMessage("原设备已解绑，请重新选择")
+            return
+        }
+        if (to.remote && (files.firstOrNull { it.clipboardText != null }?.clipboardText ?: text)
+                .encodeToByteArray().size > com.lsdlite.remote.MAX_TEXT_BYTES) {
+            showMessage("远程文字超过 64 KB，请改用 Markdown 文件")
+            return
+        }
         _state.update { it.copy(busy = true) }
         viewModelScope.launch {
             val result = runCatching {
@@ -1535,8 +1619,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val ctx = getApplication<Application>()
                     val ext = if (!image) "" else TextShareHelper.imageExtFromMimeOrName(
                         ctx.contentResolver.getType(files.single().uri), files.single().displayName)
+                    val clip = files.firstOrNull { it.clipboardText != null }
                     outbox.enqueue(ctx, to, files.filter { it.clipboardText == null },
-                        files.firstOrNull { it.clipboardText != null }?.clipboardText ?: text, ext)
+                        clip?.clipboardText ?: text, ext, source = clip?.textSource ?: source)
                 }
             }
             _state.update { it.copy(busy = false, message = result.exceptionOrNull()?.let { e -> "暂存失败：${e.message}" }
@@ -1551,6 +1636,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun verified(to: Recipient): Recipient? {
         if (to.bt) return to.takeIf { sameBtPeer(it.key) }
+        if (to.remote) {
+            if (!remote.local.value.ready) return null
+            val s = remote.state.value
+            val peer = s.find(to.key) ?: return null
+            val lan = _state.value.devices.firstOrNull(peer::matches)
+            val route = lan?.let { verified(Recipient.lan(it)) }
+            val current = remote.state.value
+            if (route != null && current.find(to.key)?.matches(route.device()) == true) return route
+            return to.takeIf { current.ready(peer) }
+        }
         val original = to.device()
         // 旧身份不能用于跨地址寻找同一台设备。用户仍可在原地址手动确认发送。
         val candidate = _state.value.devices.firstOrNull {
@@ -1559,6 +1654,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             ?.let { to.copy(ip = it.ip, port = it.port) } ?: to
         val info = runCatching { clientFor(candidate).info(candidate.device(), 800, 1200) }.getOrNull()
         return candidate.takeIf { info != null && info.fingerprint.isNotBlank() && info.fingerprint == candidate.device().fingerprint }
+    }
+
+    private var readyRoutes = emptyMap<String, Recipient>()
+    // 仅主线程持有。关闭进程后确认失效，和按设备开启的长期自动发送授权互相独立。
+    private var approvedRetries = emptyList<Outgoing>()
+
+    private fun setApprovedRetries(jobs: List<Outgoing>) {
+        if (approvedRetries == jobs) return
+        approvedRetries = jobs
+        _state.update { it.copy(approvedRetryIds = jobs.mapTo(hashSetOf()) { job -> job.id }) }
+    }
+
+    fun retryFailed(snapshot: List<Outgoing>) {
+        if (approvedRetries.isNotEmpty()) return
+        val selected = snapshot.associateBy { it.id }
+        val current = outbox.state.value.batchCandidates(remote.state.value).filter {
+            it.id != state.value.outgoingId && it == selected[it.id] && (!it.to.remote || remote.local.value.ready)
+        }
+        if (current.isEmpty()) return showMessage("待发送状态已变化，请重新选择")
+        setApprovedRetries(current)
+        showMessage("已确认重试 ${current.size} 项，原设备上线后依次发送")
+    }
+
+    fun stopRetryBatch() {
+        setApprovedRetries(emptyList())
+        showMessage("已停止后续重试，正在发送的任务不受影响")
     }
 
     private fun watchOutbox() {
@@ -1572,16 +1693,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             while (true) {
                 val jobs = outbox.state.value.jobs
                 if (jobs.isNotEmpty()) {
-                    val online = withContext(Dispatchers.IO) {
+                    val routes = withContext(Dispatchers.IO) {
                         coroutineScope {
                             val limit = Semaphore(4)
                             jobs.map { it.to }.distinctBy { it.key }.map { to ->
-                                async { limit.withPermit { verified(to)?.key } }
-                            }.awaitAll().filterNotNull().toSet()
+                                async { limit.withPermit { verified(to)?.let { to.key to it } } }
+                            }.awaitAll().filterNotNull().toMap()
                         }
                     }
+                    readyRoutes = routes
+                    val online = routes.keys
                     val box = outbox.state.value
-                    val ready = box.jobs.filter { it.to.key in online && (it.error.isNotEmpty() || !box.auto(it.to)) }
+                    val ready = box.jobs.filter { it.to.key in online && !it.restricted && it.id !in state.value.approvedRetryIds &&
+                        (it.error.isNotEmpty() || (it.remoteId.isBlank() && !box.auto(it.to))) }
                     val fresh = ready.firstOrNull { it.id !in notified && it.id != _state.value.outgoingId }
                     _state.update { it.copy(readyKeys = online) }
                     if (!_state.value.busy) {
@@ -1593,12 +1717,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             com.lsdlite.receive.ReceiveService.notifyOutbox(getApplication(), false)
                         }
                         noticeVisible = ready.isNotEmpty()
-                        box.ready(online)?.let { sendQueued(it, automatic = true) }
+                        val service = remote.state.value
+                        val allowed = if (service.mobile && !service.allowMobile) {
+                            routes.filterValues { !it.remote }.keys
+                        } else online
+                        if (approvedRetries.isNotEmpty()) {
+                            val local = remote.local.value
+                            val occupied = local.action.isNotBlank() || local.preparing.isNotBlank() ||
+                                state.value.outgoingId != null || state.value.transfer?.let { !it.done && !it.failed } == true ||
+                                state.value.btTransfer?.let { !it.done && !it.failed } == true ||
+                                box.jobs.any { active -> active.remoteId.isNotBlank() && active.error.isBlank() &&
+                                    service.tasks.none { it.id == active.remoteId } }
+                            val step = box.retryStep(approvedRetries, service, allowed, occupied, local.ready)
+                            setApprovedRetries(step.pending)
+                            if (step.next != null) sendQueued(step.next)
+                            else if (!step.occupied) box.ready(allowed)?.let { sendQueued(it, automatic = true) }
+                        } else box.ready(allowed)?.let { sendQueued(it, automatic = true) }
                     }
                 } else {
                     if (noticeVisible) com.lsdlite.receive.ReceiveService.notifyOutbox(getApplication(), false)
                     noticeVisible = false
                     notified = emptySet()
+                    readyRoutes = emptyMap()
+                    setApprovedRetries(emptyList())
                     if (_state.value.readyKeys.isNotEmpty()) _state.update { it.copy(readyKeys = emptySet()) }
                 }
                 delay(4000)
@@ -1607,7 +1748,121 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun sendQueued(job: Outgoing, automatic: Boolean = false) {
+        if (state.value.busy || job !in outbox.state.value.jobs || job.id in state.value.approvedRetryIds) return
+        if (job.restricted) return showMessage(PrivateText.QUEUE_HINT)
+        if (job.to.remote) {
+            if (!remote.local.value.ready) {
+                if (!automatic) showMessage("远程服务尚未就绪")
+                return
+            }
+            if (job.remoteId.isNotBlank()) {
+                if (!automatic && job.resumable(remote.state.value)) remote.action("resume", job.remoteId)
+                else if (!automatic) showMessage("原任务状态已变化，请查看远程传输")
+                return
+            }
+            val s = remote.state.value
+            val peer = s.find(job.to.key) ?: return showMessage("设备已解绑，待发送已锁定")
+            val route = readyRoutes[job.to.key]
+            if (route != null && !route.remote && peer.matches(route.device())) {
+                startBatch(route, emptyList(), job, automatic)
+            } else {
+                if (automatic && s.mobile && !s.allowMobile) return
+                sendRemote(peer, emptyList(), job.text, job.imageExt.isNotEmpty(), job, automatic)
+            }
+            return
+        }
         startBatch(job.to, emptyList(), job, automatic)
+    }
+
+    /** 私有副本交接成功后才清空所选内容，避免慢文件覆盖刚收到的分享或用户新草稿。 */
+    internal fun sendRemote(
+        peer: RemotePeer, files: List<PickedFile>, body: String = "", image: Boolean = false,
+        job: Outgoing? = null, automatic: Boolean = false, source: MessageSource = MessageSource.REALTIME,
+        retryOf: String? = null,
+        saved: () -> Unit = {},
+    ) {
+        if (state.value.busy) return
+        val to = peer.recipient
+        val service = remote.state.value
+        if (service.find(to.key) == null) return showMessage("绑定已变化，请重新选择设备")
+        if (job == null && retryOf == null && !service.ready(peer)) {
+            enqueue(to, files, body, image, saved, source)
+            return
+        }
+        _state.update { it.copy(busy = true, outgoingId = job?.id) }
+        viewModelScope.launch {
+            try {
+                val submitted = withContext(Dispatchers.IO) {
+                    if (job != null) {
+                        val box = outbox.state.value
+                        if (job !in box.jobs || (automatic && !box.auto(to))) return@withContext null
+                        val pending = remote.state.value.tasks.firstOrNull { it.clientId == "out-" + job.id && it.sending }
+                        if (pending != null) return@withContext null
+                    }
+                    val picked = job?.let(outbox::picked) ?: files.filter { it.clipboardText == null }
+                    val clip = files.firstOrNull { it.clipboardText != null }
+                    val text = clip?.clipboardText ?: body
+                    val client = job?.let { "out-" + it.id } ?: retryOf?.let(::retryClientId) ?: newClientId()
+                    val id = remote.send(to, picked, text, image, client,
+                        job?.source ?: clip?.textSource ?: source)
+                    if (job != null) outbox.change { old -> old.copy(jobs = old.jobs.map {
+                        if (it == job) it.copy(error = "", remoteId = id, review = false) else it
+                    }) }
+                    id
+                } ?: return@launch
+                if (retryOf != null && remote.state.value.tasks.none { it.id == submitted } &&
+                    RealtimeStore.messages.value.any { it.id == retryOf && it.failed }) {
+                    submittedRetries[retryOf] = submitted
+                }
+                saved()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val reason = e.remoteHint("准备远程发送失败，请检查设备和文件")
+                if (job != null) outboxAction {
+                    outbox.change { old -> old.copy(jobs = old.jobs.map {
+                        if (it == job && it.remoteId.isEmpty()) it.copy(error = reason, review = false) else it
+                    }) }
+                }
+                showMessage(reason)
+            } finally {
+                _state.update { it.copy(busy = false, outgoingId = null) }
+            }
+        }
+    }
+
+    private fun handlePreviousRetry(message: RealtimeMessage, requestedKey: String?): Boolean {
+        val current = RealtimeStore.messages.value.firstOrNull { it.id == message.id }
+        val previous = remote.state.value.retryStatus(message.id, current?.targetKey, requestedKey)
+        when {
+            current == null -> showMessage("原消息已移除")
+            !current.failed -> showMessage("这条消息已送达")
+            !remote.local.value.ready && current.targetKey?.startsWith("remote:") == true ->
+                showMessage("正在核对原远程任务，请稍后再试")
+            previous?.resume != null -> remote.action("resume", previous.resume)
+            previous != null -> showMessage(previous.hint)
+            message.id in submittedRetries -> showMessage("原任务已提交，请查看远程传输")
+            else -> return false
+        }
+        return true
+    }
+
+    internal fun resendRemote(peer: RemotePeer, message: RealtimeMessage, lan: Device? = null) {
+        if (state.value.busy || (message.failed && handlePreviousRetry(message, peer.key))) return
+        if (remote.state.value.find(peer.key) == null) return showMessage("原设备绑定已变化")
+        if (lan != null) {
+            withPairedRoute(peer, lan) { verified ->
+                if (verified != null) resendRealtimeMessage(message, verified, null)
+                else resendRemote(peer, message)
+            }
+            return
+        }
+        val files = if (message.type == RealtimeType.IMAGE) {
+            val image = message.imagePath?.let { java.io.File(it) }?.takeIf { it.isFile }
+                ?: return showMessage("本地图片副本已丢失")
+            listOf(PickedFile(Uri.fromFile(image), message.imageSize, message.imageName ?: image.name))
+        } else emptyList()
+        sendRemote(peer, files, message.text, files.isNotEmpty(), retryOf = message.id.takeIf { message.failed })
     }
 
     private fun startBatch(
@@ -1626,8 +1881,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val sender = clientFor(to)
                 if (job != null) {
                     val box = outbox.state.value
-                    if (job !in box.jobs || (automatic && !box.auto(to))) return@launch
-                    val marked = job.copy(error = "上次传输中断，请确认后重试")
+                    if (job !in box.jobs || (automatic && !box.auto(job.to))) return@launch
+                    if (job.to.remote && remote.state.value.find(job.to.key)?.matches(to.device()) != true) {
+                        throw RemoteFailure("设备绑定已变化，已停止发送")
+                    }
+                    val marked = job.copy(error = "上次传输中断，请确认后重试", review = true)
                     outbox.replace(job.id, marked)
                     current = marked
                     pending = outbox.picked(marked)
@@ -1677,7 +1935,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val skip = declined || (e as? LsException)?.declined == true || reason == "用户取消"
                 val retention = runCatching {
                     if (job != null) {
-                        current?.let { outbox.replace(it.id, if (skip) null else it.copy(error = reason)) }
+                        current?.let { outbox.replace(it.id, if (skip) null else it.copy(error = reason, review = false)) }
                     } else if (!skip && (pending.isNotEmpty() || text.isNotBlank())) {
                         outbox.enqueue(ctx, target, pending, text, "", reason)
                     }
@@ -2014,6 +2272,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setAlias(value: String) {
         settings.alias = value
         val alias = settings.alias
+        remote.identity(alias)
         client.alias = alias
         _state.update { it.copy(alias = alias) }
         // 改名后重新公告一次，别人列表里的名字才会跟着变。接收端每次应答

@@ -190,7 +190,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('剪贴板截图.png'), findsNothing);
       expect(controller.text, caption);
-      for (var i = 0; i < 40 && draft.parent.existsSync(); i++) {
+      for (var i = 0; i < 40; i++) {
+        try {
+          if (!draft.parent.existsSync()) break;
+        } on FileSystemException catch (error) {
+          // Windows 删除目录尚未完成时查询可能暂报拒绝访问。只在等待期重查，最终断言仍须确认目录消失。
+          if (!Platform.isWindows || error.osError?.errorCode != 5) rethrow;
+        }
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 12)));
         await tester.pump();
       }

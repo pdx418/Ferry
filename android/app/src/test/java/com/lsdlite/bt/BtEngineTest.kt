@@ -97,6 +97,9 @@ class BtEngineTest {
         @Volatile
         private var closed = false
 
+        @Volatile var reader: Thread? = null
+            private set
+
         private var cur: ByteArray = ByteArray(0)
         private var pos = 0
 
@@ -107,6 +110,7 @@ class BtEngineTest {
             }
 
             override fun read(b: ByteArray, off: Int, len: Int): Int {
+                reader = Thread.currentThread()
                 while (pos >= cur.size) {
                     if (closed) return -1
                     val next = q.poll(50, TimeUnit.MILLISECONDS) ?: continue
@@ -156,6 +160,12 @@ class BtEngineTest {
         fun close() {
             toPhone.close()
             toPc.close()
+            // The singleton engine must finish tearing down this fixture before
+            // the next test attaches its own channel and starts waiting for ACKs.
+            toPhone.reader?.takeIf { it !== Thread.currentThread() && it.name == "ferry-bt-reader" }?.let {
+                it.join(1000)
+                assertFalse("previous simulated reader did not exit", it.isAlive)
+            }
         }
     }
 

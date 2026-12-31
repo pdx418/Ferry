@@ -54,7 +54,7 @@ internal fun ReceiveHistorySheet(onDismiss: () -> Unit) {
     val date = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
     var clear by remember { mutableStateOf(false) }
     FerrySheet(onDismiss) {
-        SheetHeader("接收历史", "最近 500 个文件 · 清空记录会保留文件", onDismiss) {
+        SheetHeader("接收历史", "最多保留 ${ReceiveHistory.limit(ctx)} 条 · 清空记录会保留文件", onDismiss) {
             if (files.isNotEmpty()) PillButton("清空", { clear = true }, style = PillStyle.Neutral)
         }
         LazyColumn(
@@ -65,6 +65,7 @@ internal fun ReceiveHistorySheet(onDismiss: () -> Unit) {
             items(files, key = { it.uri }) { file ->
                 FerryCard {
                     Text(file.name, color = c.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    if (file.reused) Tag("内容已校验 · 秒传", c.onAccentSoft, c.accentSoft)
                     Text("${file.from} · ${file.channel} · ${humanSize(file.size)} · ${date.format(Date(file.time))}",
                         fontSize = 12.sp, color = c.text2)
                     Text(if (file.imported) "迁移记录 · 原位置　${file.folder}" else "位置　${file.folder}",

@@ -1,5 +1,7 @@
 // Modified by Ferry Contributors from LocalSend 1.18.2 (Apache-2.0).
 pub mod api;
+#[cfg(target_os = "windows")]
+mod ferry_remote;
 mod frb_generated;
 mod util;
 pub mod bt;

@@ -32,6 +32,43 @@ enum _HotspotState { starting, active, error, lanFallback }
 
 enum _PeerView { phone, pc }
 
+/// The picker is independent of starting a hotspot or an HTTP server.
+class WebSharePeerPicker extends StatelessWidget {
+  const WebSharePeerPicker({required this.pc, required this.onChanged, super.key});
+  final bool pc;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = FerryPalette.ofContext(context);
+    return FerrySlidingSegmented<bool>(
+      values: const [false, true],
+      value: pc,
+      onChanged: onChanged,
+      trackRadius: 10,
+      pillRadius: 8,
+      pillColor: p.accent,
+      pillInk: p.onAccent,
+      trackBorder: Border.all(color: p.border),
+      pillShadow: const [],
+      itemBuilder: (_, item, selected, hover) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: AnimatedDefaultTextStyle(
+          duration: FerryThemeFrame.inkDuration(context, 180),
+          curve: Curves.easeOutCubic,
+          style: TextStyle(
+            fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color: hover ? p.text : p.text2,
+          ),
+          child: Text(!item ? '手机接收（双二维码）' : '电脑接收（大字直连）'),
+        ),
+      ),
+    );
+  }
+}
+
 /// Ferry 面对面网页快传页面（完全替代原版 LocalSend 网页链接页）：
 /// - 进入即自动开启 HTTP 网页服务 + Windows 临时热点 + 4 位 PIN，沿用自动放行设置
 /// - 手机视图：双二维码（扫码连网 + 扫码直达下载/上传）
@@ -719,28 +756,9 @@ class _WebSharePageState extends State<WebSharePage> with Refena {
       alignment: WrapAlignment.spaceBetween,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        FerrySlidingSegmented<_PeerView>(
-          values: const [_PeerView.phone, _PeerView.pc],
-          value: _peerView,
-          onChanged: (next) => setState(() => _peerView = next),
-          trackRadius: 10,
-          pillRadius: 8,
-          pillColor: p.accent,
-          trackBorder: Border.all(color: p.border),
-          pillShadow: const [],
-          itemBuilder: (_, item, selected, hover) => Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            child: AnimatedDefaultTextStyle(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOutCubic,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                color: selected ? Colors.white : (hover ? p.text : p.text2),
-              ),
-              child: Text(item == _PeerView.phone ? '手机接收（双二维码）' : '电脑接收（大字直连）'),
-            ),
-          ),
+        WebSharePeerPicker(
+          pc: _peerView == _PeerView.pc,
+          onChanged: (pc) => setState(() => _peerView = pc ? _PeerView.pc : _PeerView.phone),
         ),
         FerryButton(
           label: '复制电脑连接卡片',

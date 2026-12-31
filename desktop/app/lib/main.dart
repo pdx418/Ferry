@@ -48,8 +48,8 @@ class LocalSendApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ref = context.ref;
-    final (themeMode, colorMode, customColor) = ref.watch(
-      settingsProvider.select((settings) => (settings.theme, settings.colorMode, settings.customColor)),
+    final (themeMode, colorMode, customColor, enableAnimations) = ref.watch(
+      settingsProvider.select((settings) => (settings.theme, settings.colorMode, settings.customColor, settings.enableAnimations)),
     );
     final dynamicColors = ref.watch(dynamicColorsProvider);
     return TrayWatcher(
@@ -79,15 +79,11 @@ class LocalSendApp extends StatelessWidget {
             }
           },
           child: ShortcutWatcher(
-            child: MaterialApp(
-              title: t.appName,
-              locale: TranslationProvider.of(context).flutterLocale,
-              supportedLocales: AppLocaleUtils.supportedLocales,
-              localizationsDelegates: GlobalMaterialLocalizations.delegates,
-              debugShowCheckedModeBanner: false,
+            child: FerryApp(
               theme: getTheme(colorMode, customColor, Brightness.light, dynamicColors),
               darkTheme: getTheme(colorMode, customColor, Brightness.dark, dynamicColors),
               themeMode: colorMode == ColorMode.oled ? ThemeMode.dark : themeMode,
+              enableAnimations: enableAnimations,
               navigatorKey: context.read(navigationProvider).key,
               home: RouterinoHome(
                 builder: () => const HomePage(
@@ -99,6 +95,50 @@ class LocalSendApp extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Application shell, independent of the tray, discovery and lifecycle watchers.
+class FerryApp extends StatelessWidget {
+  const FerryApp({
+    required this.theme,
+    required this.darkTheme,
+    required this.themeMode,
+    required this.enableAnimations,
+    this.navigatorKey,
+    required this.home,
+    super.key,
+  });
+
+  final ThemeData theme;
+  final ThemeData darkTheme;
+  final ThemeMode themeMode;
+  final bool enableAnimations;
+  final GlobalKey<NavigatorState>? navigatorKey;
+  final Widget home;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: t.appName,
+      // Commit the scheme and all Ferry surfaces in the same frame.
+      themeAnimationStyle: AnimationStyle.noAnimation,
+      builder: (context, child) => FerryThemeFrame(
+        child: MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: !enableAnimations || MediaQuery.disableAnimationsOf(context)),
+          child: child!,
+        ),
+      ),
+      locale: TranslationProvider.of(context).flutterLocale,
+      supportedLocales: AppLocaleUtils.supportedLocales,
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      debugShowCheckedModeBanner: false,
+      theme: theme,
+      darkTheme: darkTheme,
+      themeMode: themeMode,
+      navigatorKey: navigatorKey,
+      home: home,
     );
   }
 }

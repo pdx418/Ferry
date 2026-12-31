@@ -9,9 +9,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -69,6 +67,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -77,10 +76,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -106,6 +103,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -122,8 +120,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.lsdlite.UiState
+import com.lsdlite.model.MessageSource
 import com.lsdlite.protocol.TextShareHelper
 import com.lsdlite.realtime.RealtimeDirection
+import com.lsdlite.realtime.PrivateText
 import com.lsdlite.realtime.RealtimeImageExport
 import com.lsdlite.realtime.RealtimeMessage
 import com.lsdlite.realtime.RealtimeStore
@@ -148,6 +148,7 @@ private val TIME_FORMAT = ThreadLocal.withInitial { SimpleDateFormat("HH:mm", Lo
 private val STAMP_FORMAT = ThreadLocal.withInitial { SimpleDateFormat("MMdd-HHmmss", Locale.US) }
 
 internal fun SendTarget.recipientKey(): String = when (this) {
+    is SendTarget.Remote -> lan?.let { "wifi:" + it.key } ?: key
     is SendTarget.Lan -> "wifi:" + device.key
     is SendTarget.Fav -> "wifi:" + online?.key
     is SendTarget.Bt -> key
@@ -171,6 +172,7 @@ data class RealtimeDraftImage(
     val uri: Uri,
     val name: String,
     val size: Long,
+    val source: MessageSource = MessageSource.REALTIME,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -194,13 +196,17 @@ fun RealtimeTab(
     onMessage: (String) -> Unit,
     draft: RealtimeDraft = remember { RealtimeDraft() },
     visible: Boolean = true,
+    onRemoteMessage: (SendTarget.Remote, String, RealtimeDraftImage?, () -> Unit) -> Unit,
+    onRemoteTasks: () -> Unit,
 ) {
     val c = Ferry.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val targets = remember(state.devices, state.favorites, state.btLink) {
+    val targets = remember(state.devices, state.favorites, state.btLink, state.remote.targets,
+        state.remote.active, state.remote.connected, state.remote.online) {
         val online = buildTargets(state).filter { t ->
             when (t) {
+                is SendTarget.Remote -> true
                 is SendTarget.Lan -> true
                 is SendTarget.Fav -> t.online != null
                 is SendTarget.Bt -> t.connected
@@ -211,6 +217,8 @@ fun RealtimeTab(
     val activeTarget = remember(targets, state.realtimeManualTargetKey) {
         pickRealtimeTarget(targets, state.realtimeManualTargetKey)
     }
+    val reselect = activeTarget == null && !state.realtimeManualTargetKey.isNullOrBlank()
+    val remoteTask = state.remote.tasks.firstOrNull { it.chat && it.sending && !it.terminal }
 
     LaunchedEffect(Unit) {
         onEnterRealtime()
@@ -222,6 +230,9 @@ fun RealtimeTab(
     var onlyStars by remember { mutableStateOf(false) }
     var draftText by draft::text
     var draftImage by draft::image
+    val guarded = rememberPrivateSend(targets, onMessage)
+    val sensitive = remember(draftText) { PrivateText.detected(draftText) }
+    if (sensitive) ProtectRemoteSecrets()
     var showOutbox by remember { mutableStateOf(false) }
     if (showOutbox) {
         val img = draftImage
@@ -230,7 +241,7 @@ fun RealtimeTab(
         OutgoingSheet(androidx.lifecycle.viewmodel.compose.viewModel(), state, picked, body.trim(), img != null, onSaved = {
             if (draftText == body && draftImage == img) { draftText = ""; draftImage = null }
             showOutbox = false
-        }, onDismiss = { showOutbox = false })
+        }, onDismiss = { showOutbox = false }, source = img?.source ?: MessageSource.REALTIME)
     }
     var inputFocused by remember { mutableStateOf(false) }
 
@@ -244,9 +255,9 @@ fun RealtimeTab(
     fun resend(msg: RealtimeMessage) {
         val target = activeTarget
         when {
-            target == null -> onMessage("当前没有在线设备，无法重发")
+            target == null -> if (reselect) showTargetSheet = true else onMessage("当前没有在线设备，无法重发")
             msg.failed && msg.targetKey != target.recipientKey() -> confirmRetry = msg to target
-            else -> onResend(msg, target)
+            else -> guarded(target, msg.text) { onResend(msg, it) }
         }
     }
 
@@ -371,6 +382,15 @@ fun RealtimeTab(
             .background(c.bg)
             .imePadding(),
     ) {
+        if (remoteTask != null) {
+            Row(Modifier.fillMaxWidth().clickable(onClick = onRemoteTasks).background(c.fill).padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(remoteTask.name + " · " + if (remoteTask.phase == "blocked") blockedReason(remoteTask.reason)
+                    else remoteTask.title(), color = c.text2, fontSize = 12.sp, modifier = Modifier.weight(1f),
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("查看任务", color = c.onAccentSoft, fontSize = 12.sp)
+            }
+        }
         // ---- 单行无框轻条：筛选胶囊 + 自动剪贴小开关 + 淡灰清空按钮 ----
         Row(
             Modifier
@@ -383,50 +403,57 @@ fun RealtimeTab(
             val density = LocalDensity.current
             val chipBounds = remember { mutableStateMapOf<RealtimeFilter, Pair<Float, Float>>() }
             var chipHeightPx by remember { mutableIntStateOf(0) }
+            var rowWidthPx by remember { mutableIntStateOf(0) }
             val activeBounds = chipBounds[filter]
             val pillColor = if (c.isDark) Color(0xFF1A231F) else Color.White
-            val targetX = with(density) { (activeBounds?.first ?: 0f).toDp() }
-            val targetW = with(density) { (activeBounds?.second ?: 0f).toDp() }
-            val pillH = with(density) { chipHeightPx.toDp() }
-            val slideX by animateDpAsState(
-                targetValue = targetX,
-                animationSpec = spring(
-                    dampingRatio = 0.78f,
-                    stiffness = Spring.StiffnessMedium,
-                ),
-                label = "rtFilterSlideX",
-            )
-            val slideW by animateDpAsState(
-                targetValue = targetW,
-                animationSpec = spring(
-                    dampingRatio = 0.78f,
-                    stiffness = Spring.StiffnessMedium,
-                ),
-                label = "rtFilterSlideW",
-            )
-
             Box(
                 Modifier
                     .clip(CircleShape)
                     .background(c.fill)
                     .padding(3.dp),
             ) {
-                if (activeBounds != null && chipHeightPx > 0) {
+                if (activeBounds != null && chipHeightPx > 0 && rowWidthPx > 0) {
+                    // Start at the measured bounds, never animate from a zero-width tab.
+                    val targetX = with(density) { activeBounds.first.toDp() }
+                    val targetW = with(density) { activeBounds.second.toDp() }
+                    val pillH = with(density) { chipHeightPx.toDp() }
+                    val slideX by ferrySlide(
+                        targetValue = targetX,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        label = "rtFilterSlideX",
+                    )
+                    val slideW by ferrySlide(
+                        targetValue = targetW,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        label = "rtFilterSlideW",
+                    )
+                    val rowWidth = with(density) { rowWidthPx.toDp() }
+                    val width = slideW.coerceIn(0.dp, rowWidth)
                     Box(
                         Modifier
-                            .offset(x = slideX)
-                            .size(width = slideW, height = pillH)
+                            .offset(x = slideX.coerceIn(0.dp, rowWidth - width))
+                            .size(width = width, height = pillH)
                             .clip(CircleShape)
                             .background(pillColor),
                     )
                 }
                 Row(
+                    modifier = Modifier.onSizeChanged {
+                        rowWidthPx = it.width
+                        chipHeightPx = it.height
+                    },
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RealtimeFilter.entries.forEach { f ->
                         val active = f == filter
-                        val labelColor by animateColorAsState(
+                        val labelColor by ferryInk(
                             targetValue = if (active) c.text else c.text2,
                             animationSpec = tween(150),
                             label = "rtFilterTextColor",
@@ -440,18 +467,12 @@ fun RealtimeTab(
                                     if (prev == null || kotlin.math.abs(prev.first - x) > 0.5f || kotlin.math.abs(prev.second - w) > 0.5f) {
                                         chipBounds[f] = x to w
                                     }
-                                    if (coords.size.height > chipHeightPx) {
-                                        chipHeightPx = coords.size.height
-                                    }
                                 }
                                 .clip(CircleShape)
                                 .background(
                                     if (active && activeBounds == null) pillColor else Color.Transparent,
                                 )
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                ) { filter = f }
+                                .ferryChoice(active, CircleShape) { filter = f }
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
                             Text(
@@ -468,7 +489,7 @@ fun RealtimeTab(
             Spacer(Modifier.weight(1f))
 
             // 自动剪贴小胶囊开关
-            val autoBg by animateColorAsState(
+            val autoBg by ferryInk(
                 targetValue = if (state.realtimeAutoCopy) c.accentSoft else c.fill,
                 animationSpec = tween(150),
                 label = "autoCopyBg",
@@ -619,9 +640,12 @@ fun RealtimeTab(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 val isBt = activeTarget is SendTarget.Bt
-                val tagColor = if (activeTarget == null) c.text3 else (if (isBt) c.bt else c.wifi)
+                val tagColor = if (activeTarget == null || (activeTarget is SendTarget.Remote && !activeTarget.online))
+                    c.text3 else (if (isBt) c.bt else c.wifi)
+                val channel = if (activeTarget is SendTarget.Remote) activeTarget.route else if (isBt) "蓝牙" else "局域网"
                 Row(
                     Modifier
+                        .weight(1f, fill = false)
                         .height(30.dp)
                         .clip(CircleShape)
                         .background(if (c.isDark) Color(0xFF1A231F) else Color.White)
@@ -638,13 +662,13 @@ fun RealtimeTab(
                             .background(tagColor),
                     )
                     Text(
-                        if (activeTarget == null) "无在线设备" else "${targetDeviceName(activeTarget)} · ${if (isBt) "蓝牙" else "局域网"}",
+                        if (activeTarget == null) "选择设备" else "${targetDeviceName(activeTarget)} · $channel",
                         color = if (activeTarget == null) c.text3 else c.text,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 165.dp),
+                        modifier = Modifier.weight(1f, fill = false).widthIn(max = 165.dp),
                     )
                     Icon(
                         Icons.Outlined.KeyboardArrowDown,
@@ -654,26 +678,26 @@ fun RealtimeTab(
                     )
                 }
 
-                Spacer(Modifier.weight(1f))
-
                 MicroToolChip(
                     label = "剪贴板",
                     icon = Icons.Outlined.ContentPaste,
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        val clip = cm?.primaryClip
+                        val clip = runCatching { cm?.primaryClip }.getOrNull()
                         if (clip == null || clip.itemCount == 0) {
                             onMessage("系统剪贴板是空的")
                             return@MicroToolChip
                         }
                         val item = clip.getItemAt(0)
                         val uri = item.uri
-                        if (uri != null && context.contentResolver.getType(uri)?.startsWith("image/") == true) {
-                            draftImage = readDraftImageMeta(context, uri)
+                        if (uri != null && runCatching { context.contentResolver.getType(uri) }.getOrNull()?.startsWith("image/") == true) {
+                            draftImage = readDraftImageMeta(context, uri).copy(source = MessageSource.CLIPBOARD)
                         } else {
-                            val txt = item.coerceToText(context)?.toString().orEmpty()
+                            val txt = runCatching { item.coerceToText(context)?.toString() }.getOrNull().orEmpty()
                             if (txt.isBlank()) {
                                 onMessage("剪贴板里没有可用的文字或图片")
+                            } else if (PrivateText.detected(txt)) {
+                                onMessage(PrivateText.CLIP_HINT)
                             } else {
                                 draftText = txt
                             }
@@ -768,31 +792,53 @@ fun RealtimeTab(
 
                 CircleIconButton(icon = Icons.Outlined.Schedule, contentDescription = "待发送", size = 36.dp,
                         bg = c.fill, tint = c.text2, bordered = false, onClick = { showOutbox = true })
-                    val canSend = (draftText.isNotBlank() || draftImage != null) && !state.busy
+                val canSend = (draftText.isNotBlank() || draftImage != null) && !state.busy
+                val needTarget = reselect || (sensitive && activeTarget?.onlineForPrivateSend() != true)
                 Box(
                     Modifier
                         .height(42.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(if (canSend) c.accent else c.fill)
                         .clickable(enabled = canSend) {
-                            val t = activeTarget ?: run { showOutbox = true; return@clickable }
+                            if (needTarget) {
+                                if (sensitive) onMessage(PrivateText.QUEUE_HINT)
+                                showTargetSheet = true
+                                return@clickable
+                            }
+                            val t = activeTarget ?: run {
+                                showOutbox = true
+                                return@clickable
+                            }
                             val img = draftImage
                             val txt = draftText.trim()
-                            if (img != null) {
-                                onSendImage(img.uri, img.name, txt, t)
-                                draftImage = null
-                                draftText = ""
-                            } else if (txt.isNotEmpty()) {
-                                onSendText(txt, t)
-                                draftText = ""
+                            val original = draftText
+                            guarded(t, txt) { chosen ->
+                                if (draftText != original || draftImage != img) {
+                                    onMessage("草稿已变化，请重新确认")
+                                } else if (chosen is SendTarget.Remote) {
+                                    onRemoteMessage(chosen, txt, img) {
+                                        if (draftText == original && draftImage == img) {
+                                            draftText = ""
+                                            draftImage = null
+                                        }
+                                    }
+                                } else if (img != null) {
+                                    onSendImage(img.uri, img.name, txt, chosen)
+                                    draftImage = null
+                                    draftText = ""
+                                } else if (txt.isNotEmpty()) {
+                                    onSendText(txt, chosen)
+                                    draftText = ""
+                                }
                             }
                         }
                         .padding(horizontal = 18.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        if (activeTarget == null) "暂存" else "发送",
-                            color = if (canSend) Color.White else c.text3,
+                        if (needTarget) "重选" else if (activeTarget == null ||
+                            (activeTarget is SendTarget.Remote && !activeTarget.online)) "暂存" else "发送",
+                        color = if (!canSend) c.text3 else c.onAccent,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -803,18 +849,10 @@ fun RealtimeTab(
 
     // ---- 设备/通道选择 ModalBottomSheet ----
     if (showTargetSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showTargetSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
-            containerColor = c.surface,
-            scrimColor = Color.Black.copy(alpha = if (c.isDark) 0.55f else 0.32f),
-            dragHandle = { RealtimeSheetDragHandle() },
-        ) {
+        FerrySheet(onDismiss = { showTargetSheet = false }) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 18.dp),
             ) {
@@ -824,7 +862,7 @@ fun RealtimeTab(
                 ) {
                     Text("选择发送目标", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.weight(1f))
-                    Text("${targets.size} 个在线", color = c.text3, fontSize = 12.sp)
+                    Text("${targets.size} 台设备", color = c.text3, fontSize = 12.sp)
                 }
                 if (targets.isEmpty()) {
                     Box(
@@ -835,16 +873,16 @@ fun RealtimeTab(
                             .padding(vertical = 22.dp, horizontal = 16.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("暂无在线设备，请确认电脑已连接蓝牙或处于同一局域网", color = c.text2, fontSize = 13.sp)
+                        Text("请连接同一局域网、蓝牙，或在「设置 → 绑定设备」配对。", color = c.text2, fontSize = 13.sp)
                     }
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         targets.forEach { t ->
                             TargetSheetRow(
                                 target = t,
                                 selected = t.key == activeTarget?.key,
                                 onClick = {
-                                    onSelectTarget(t.key)
+                                    onSelectTarget(t.selectionKey())
                                     showTargetSheet = false
                                 },
                             )
@@ -857,18 +895,11 @@ fun RealtimeTab(
 
     // ---- 清空确认 ModalBottomSheet ----
     if (showClearSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showClearSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
-            containerColor = c.surface,
-            scrimColor = Color.Black.copy(alpha = if (c.isDark) 0.55f else 0.32f),
-            dragHandle = { RealtimeSheetDragHandle() },
-        ) {
+        FerrySheet(onDismiss = { showClearSheet = false }) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -915,18 +946,10 @@ fun RealtimeTab(
         val isImage = msg.type == RealtimeType.IMAGE
         val headerTitle = if (isImage) (msg.imageName?.takeIf { it.isNotBlank() } ?: "图片消息") else msg.text.trim()
         val directionLabel = if (msg.direction == RealtimeDirection.INCOMING) "来自 ${msg.peerAlias}" else "发给 ${msg.peerAlias}"
-        ModalBottomSheet(
-            onDismissRequest = { actionSheetMessage = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
-            containerColor = c.surface,
-            scrimColor = Color.Black.copy(alpha = if (c.isDark) 0.55f else 0.32f),
-            dragHandle = { RealtimeSheetDragHandle() },
-        ) {
+        FerrySheet(onDismiss = { actionSheetMessage = null }) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 18.dp),
@@ -1097,8 +1120,8 @@ fun RealtimeTab(
             confirmButton = {
                 TextButton(onClick = {
                     confirmRetry = null
-                    val current = targets.firstOrNull { it.recipientKey() == requested.recipientKey() }
-                    if (current == null) onMessage("所选设备已离线") else onResend(msg, current)
+                    val current = targets.singleOrNull { it.key == requested.key && it.recipientKey() == requested.recipientKey() }
+                    if (current == null) onMessage("所选设备已离线") else guarded(current, msg.text) { onResend(msg, it) }
                 }) { Text("确认发送", color = c.accent) }
             },
             dismissButton = {
@@ -1143,20 +1166,41 @@ fun RealtimeTab(
     }
 }
 
-/** 「实时」页通道排序：局域网在线设备永远优先于蓝牙，保证默认优先走局域网、无则自动回退蓝牙。 */
+/** 默认依次为局域网、已绑定的在线设备、蓝牙及可暂存的离线设备。 */
 internal fun sortRealtimeTargets(targets: List<SendTarget>): List<SendTarget> {
-    val lan = targets.filter { it !is SendTarget.Bt }
-    val bt = targets.filterIsInstance<SendTarget.Bt>()
-    return lan + bt
+    return targets.sortedBy { target ->
+        when (target) {
+            is SendTarget.Lan, is SendTarget.Fav -> 0
+            is SendTarget.Remote -> if (target.lan != null) 0 else if (target.online) 1 else 3
+            is SendTarget.Bt -> 2
+        }
+    }
 }
 
-/** 若本次会话用户手动选中的目标仍在线则保留，否则回落到排序首位（局域网优先，无则蓝牙）。 */
-internal fun pickRealtimeTarget(targets: List<SendTarget>, manualKey: String?): SendTarget? {
-    if (targets.isEmpty()) return null
-    if (!manualKey.isNullOrBlank()) {
-        targets.firstOrNull { it.key == manualKey }?.let { return it }
+private val individualPin = Regex("[a-fA-F0-9]{64}")
+
+/** 已绑定设备始终使用包含绑定代次的键。只有独立的 HTTPS 指纹能在手选局域网设备后跨通道认回。 */
+internal fun SendTarget.selectionKey(): String {
+    val device = when (this) {
+        is SendTarget.Lan -> this.device
+        is SendTarget.Fav -> online
+        else -> null
     }
-    return targets.firstOrNull()
+    if (device != null && device.isHttps && !device.hasSharedIdentity && device.fingerprint.matches(individualPin)) {
+        return "pinned:" + device.fingerprint.lowercase()
+    }
+    return if (this is SendTarget.Fav) key + "@" + online?.key else key
+}
+
+/** 手动选过的设备消失时保留草稿，不能把发送目标改成碰巧在线的另一台。 */
+internal fun pickRealtimeTarget(targets: List<SendTarget>, manualKey: String?): SendTarget? {
+    if (manualKey.isNullOrBlank()) return targets.firstOrNull()
+    return targets.singleOrNull {
+        it.key == manualKey || it.selectionKey() == manualKey ||
+            (it is SendTarget.Remote && it.peer.line.isBlank() && it.peer.verified && it.peer.fingerprint.matches(individualPin) &&
+                !it.peer.fingerprint.equals(com.lsdlite.model.LEGACY_SHARED_FINGERPRINT, ignoreCase = true) &&
+                manualKey == "pinned:" + it.peer.fingerprint.lowercase())
+    }
 }
 
 private fun startsNewGroup(list: List<RealtimeMessage>, index: Int): Boolean {
@@ -1253,11 +1297,7 @@ private fun RealtimeBubbleRow(
         // 外侧紧凑横向操作组（高 28dp，短消息垂直居中、长消息/图片贴底对齐，不超高不悬空）
         val isTallBubble = msg.type == RealtimeType.IMAGE || msg.text.contains('\n') || msg.text.length > 26
         val copyPill: @Composable () -> Unit = {
-            val pillBg by animateColorAsState(
-                targetValue = if (copied) c.accent else (if (c.isDark) Color(0xFF1A231F) else Color.White),
-                animationSpec = tween(140),
-                label = "copyPillBg",
-            )
+            val pillBg = if (copied) c.accent else if (c.isDark) Color(0xFF1A231F) else Color.White
             Row(
                 Modifier
                     .height(28.dp)
@@ -1272,12 +1312,12 @@ private fun RealtimeBubbleRow(
                 Icon(
                     if (copied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
                     contentDescription = if (copied) "已复制" else "复制",
-                    tint = if (copied) Color.White else c.accent,
+                    tint = if (copied) c.onAccent else c.accent,
                     modifier = Modifier.size(12.5.dp),
                 )
                 Text(
                     if (copied) "已复制" else "复制",
-                    color = if (copied) Color.White else c.accent,
+                    color = if (copied) c.onAccent else c.accent,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -1580,7 +1620,7 @@ private fun TargetSheetRow(
                 if (selected) c.accent.copy(alpha = 0.3f) else Color.Transparent,
                 rowShape,
             )
-            .clickable(onClick = onClick)
+            .ferryChoice(selected, rowShape, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1592,7 +1632,7 @@ private fun TargetSheetRow(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                if (isBt) Icons.Outlined.Bluetooth else Icons.Outlined.Wifi,
+                if (isBt) Icons.Outlined.Bluetooth else if (target is SendTarget.Remote) Icons.Outlined.Public else Icons.Outlined.Wifi,
                 null,
                 tint = accent,
                 modifier = Modifier.size(18.dp),
@@ -1620,18 +1660,6 @@ private fun TargetSheetRow(
             Icon(Icons.Rounded.Check, null, tint = c.accent, modifier = Modifier.size(19.dp))
         }
     }
-}
-
-@Composable
-private fun RealtimeSheetDragHandle() {
-    val c = Ferry.colors
-    Box(
-        Modifier
-            .padding(top = 10.dp, bottom = 6.dp)
-            .size(width = 38.dp, height = 4.dp)
-            .clip(CircleShape)
-            .background(c.text3.copy(alpha = 0.42f)),
-    )
 }
 
 @Composable
@@ -1760,7 +1788,7 @@ fun RealtimeIncomingToast(
             Box(Modifier.size(7.dp).clip(CircleShape).background(if (isBt) c.bt else c.wifi))
             Spacer(Modifier.width(6.dp))
             Text(
-                "来自 ${msg.peerAlias} · ${msg.channel}",
+                "来自 ${PrivateText.display(msg.peerAlias, "已连接设备")} · ${msg.channel}",
                 color = c.text2,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1777,8 +1805,9 @@ fun RealtimeIncomingToast(
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            if (msg.type == RealtimeType.IMAGE) {
-                if (msg.text.isNotBlank()) "[图片] ${msg.text}" else "[图片] ${msg.imageName ?: "收到一张图片"}"
+            if (PrivateText.detected(msg.text)) PrivateText.HIDDEN_PREVIEW else if (msg.type == RealtimeType.IMAGE) {
+                if (msg.text.isNotBlank()) "[图片] ${msg.text}"
+                else "[图片] " + PrivateText.display(msg.imageName ?: "收到一张图片", "文件名已隐藏")
             } else msg.text,
             color = c.text,
             fontSize = 12.5.sp,
@@ -1805,7 +1834,7 @@ fun RealtimeIncomingToast(
                     .clickable(onClick = onOpen)
                     .padding(horizontal = 11.dp, vertical = 4.dp),
             ) {
-                Text("查看实时", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                Text("查看实时", color = c.onAccent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -2013,14 +2042,15 @@ private fun loadThumbnailBitmap(path: String?, maxDim: Int) = produceState<Image
     }
 }
 
-private fun targetDeviceName(target: SendTarget?): String = when (target) {
-    null -> "无在线设备"
-    is SendTarget.Bt -> target.name
-    is SendTarget.Lan -> target.device.alias
-    is SendTarget.Fav -> target.fav.label
+@Composable
+private fun targetDeviceName(target: SendTarget?): String {
+    val context = LocalContext.current
+    val prefs = remember(context) { com.lsdlite.prefs.SettingsStore(context) }
+    return target?.label(prefs) ?: "无在线设备"
 }
 
 private fun targetSubtitle(target: SendTarget): String = when (target) {
+    is SendTarget.Remote -> target.route + " · 已绑定 · " + target.peer.id.takeLast(6)
     is SendTarget.Bt -> "蓝牙 SPP · 已连接"
     is SendTarget.Lan -> "局域网 Wi-Fi · ${target.device.ip}"
     is SendTarget.Fav -> "局域网 Wi-Fi · ${target.fav.ip}"
@@ -2029,9 +2059,9 @@ private fun targetSubtitle(target: SendTarget): String = when (target) {
 private fun formatRealtimeTime(ms: Long): String =
     TIME_FORMAT.get()?.format(Date(ms)).orEmpty()
 
-private fun readDraftImageMeta(context: Context, uri: Uri): RealtimeDraftImage {
+internal fun readDraftImageMeta(context: Context, uri: Uri): RealtimeDraftImage {
     var name = "image.png"
-    var size = 0L
+    var size = -1L
     runCatching {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
             if (c.moveToFirst()) {

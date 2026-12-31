@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:localsend_app/config/theme.dart';
 import 'package:localsend_isolates/model/file_type.dart';
 
@@ -172,6 +173,7 @@ class FerryButton extends StatefulWidget {
   final IconData? icon;
   final VoidCallback? onTap;
   final FerryButtonStyle style;
+  final Color? foregroundColor;
   final bool compact;
   final bool trailingChevron;
 
@@ -180,6 +182,7 @@ class FerryButton extends StatefulWidget {
     this.icon,
     this.onTap,
     this.style = FerryButtonStyle.primary,
+    this.foregroundColor,
     this.compact = false,
     this.trailingChevron = false,
     super.key,
@@ -190,15 +193,13 @@ class FerryButton extends StatefulWidget {
 }
 
 class _FerryButtonState extends State<FerryButton> {
-  bool _hover = false;
-
   @override
   Widget build(BuildContext context) {
     final p = FerryPalette.ofContext(context);
     final enabled = widget.onTap != null;
 
     final (Color bg, Color bgHover, Color fg) = switch (widget.style) {
-      FerryButtonStyle.primary => (p.accent, p.accentHover, Colors.white),
+      FerryButtonStyle.primary => (p.accent, p.accentHover, p.onAccent),
       FerryButtonStyle.secondary => (p.fill, Color.alphaBlend(p.text.withValues(alpha: 0.06), p.fill), p.text),
       FerryButtonStyle.soft => (p.accentSoft, Color.alphaBlend(p.accent.withValues(alpha: 0.10), p.accentSoft), p.onAccentSoft),
       // ghost 的「透明」不能用 Colors.transparent（= 透明黑）。
@@ -209,49 +210,44 @@ class _FerryButtonState extends State<FerryButton> {
       FerryButtonStyle.danger => (p.redBg, Color.alphaBlend(p.red.withValues(alpha: 0.10), p.redBg), p.red),
     };
 
-    final effectiveBg = !enabled
-        ? (widget.style == FerryButtonStyle.ghost ? p.fill.withValues(alpha: 0) : p.fill)
-        : (_hover ? bgHover : bg);
-    final effectiveFg = enabled ? fg : p.text3;
+    final effectiveFg = enabled ? widget.foregroundColor ?? fg : p.text3;
     final h = widget.compact ? 30.0 : 38.0;
     final fs = widget.compact ? 12.5 : 13.5;
 
-    return MouseRegion(
+    return FerryHover(
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          height: h,
-          padding: EdgeInsets.symmetric(horizontal: widget.compact ? 11 : 16),
-          decoration: BoxDecoration(
-            color: effectiveBg,
-            borderRadius: BorderRadius.circular(widget.compact ? 9 : 11),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              if (widget.icon != null) ...[
-                Icon(widget.icon, size: widget.compact ? 15 : 17, color: effectiveFg),
-                const SizedBox(width: 6),
-              ],
-              Flexible(
-                child: Text(
-                  widget.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: fs, fontWeight: FontWeight.w600, color: effectiveFg),
-                ),
-              ),
-              if (widget.trailingChevron) ...[
-                const SizedBox(width: 2),
-                Icon(Icons.chevron_right_rounded, size: widget.compact ? 16 : 18, color: effectiveFg),
-              ],
+      onTap: widget.onTap,
+      focusRadius: widget.compact ? 9 : 11,
+      focusColor: widget.style == FerryButtonStyle.primary ? p.onAccent : p.accent,
+      builder: (context, hover) => AnimatedContainer(
+        duration: FerryThemeFrame.inkDuration(context, 120),
+        height: h,
+        padding: EdgeInsets.symmetric(horizontal: widget.compact ? 11 : 16),
+        decoration: BoxDecoration(
+          color: !enabled ? (widget.style == FerryButtonStyle.ghost ? p.fill.withValues(alpha: 0) : p.fill) : (hover ? bgHover : bg),
+          borderRadius: BorderRadius.circular(widget.compact ? 9 : 11),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (widget.icon != null) ...[
+              Icon(widget.icon, size: widget.compact ? 15 : 17, color: effectiveFg),
+              const SizedBox(width: 6),
             ],
-          ),
+            Flexible(
+              child: Text(
+                widget.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: fs, fontWeight: FontWeight.w600, color: effectiveFg),
+              ),
+            ),
+            if (widget.trailingChevron) ...[
+              const SizedBox(width: 2),
+              Icon(Icons.chevron_right_rounded, size: widget.compact ? 16 : 18, color: effectiveFg),
+            ],
+          ],
         ),
       ),
     );
@@ -349,7 +345,11 @@ class FerryHover extends StatefulWidget {
   final VoidCallback? onTap;
   final MouseCursor? cursor;
 
-  const FerryHover({required this.builder, this.onTap, this.cursor, super.key});
+  final bool? selected;
+  final double focusRadius;
+  final Color? focusColor;
+
+  const FerryHover({required this.builder, this.onTap, this.cursor, this.selected, this.focusRadius = 10, this.focusColor, super.key});
 
   @override
   State<FerryHover> createState() => _FerryHoverState();
@@ -357,17 +357,64 @@ class FerryHover extends StatefulWidget {
 
 class _FerryHoverState extends State<FerryHover> {
   bool _hover = false;
+  bool _focus = false;
 
   @override
   Widget build(BuildContext context) {
-    return MouseRegion(
-      cursor: widget.cursor ?? (widget.onTap != null ? SystemMouseCursors.click : MouseCursor.defer),
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onTap,
-        child: widget.builder(context, _hover),
+    final action = widget.onTap;
+    final content = widget.builder(context, _hover);
+    final cursor = widget.cursor ?? (action != null ? SystemMouseCursors.click : MouseCursor.defer);
+    if (action == null) {
+      return MouseRegion(
+        cursor: cursor,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: content,
+      );
+    }
+    // A focus outline stays inside the target. The parent owns the only selected fill.
+    return Semantics(
+      button: true,
+      selected: widget.selected,
+      child: FocusableActionDetector(
+        mouseCursor: cursor,
+        onShowHoverHighlight: (value) => setState(() => _hover = value),
+        onShowFocusHighlight: (value) {
+          setState(() => _focus = value);
+          if (!value) return;
+          // Tab may wrap from the last control back to an off-screen first
+          // row. Reveal only the final focus, also after rapid key presses.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _focus) context.findRenderObject()?.showOnScreen();
+          });
+        },
+        shortcuts: const {
+          SingleActivator(LogicalKeyboardKey.enter, includeRepeats: false): ActivateIntent(),
+          SingleActivator(LogicalKeyboardKey.numpadEnter, includeRepeats: false): ActivateIntent(),
+          SingleActivator(LogicalKeyboardKey.space, includeRepeats: false): ActivateIntent(),
+        },
+        actions: {
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              action();
+              return null;
+            },
+          ),
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: action,
+          child: DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: _focus
+                ? BoxDecoration(
+                    border: Border.all(color: widget.focusColor ?? FerryPalette.ofContext(context).accent, width: 1.5),
+                    borderRadius: BorderRadius.circular(widget.focusRadius),
+                  )
+                : const BoxDecoration(),
+            child: content,
+          ),
+        ),
       ),
     );
   }
@@ -384,6 +431,9 @@ class FerrySlidingSegmented<T> extends StatefulWidget {
   final Widget Function(BuildContext context, T item, bool selected, bool hover) itemBuilder;
   final Color? trackColor;
   final Color? pillColor;
+
+  /// Optional contrasting ink clipped to a solid, moving pill.
+  final Color? pillInk;
   final double trackRadius;
   final double pillRadius;
   final EdgeInsetsGeometry padding;
@@ -398,6 +448,7 @@ class FerrySlidingSegmented<T> extends StatefulWidget {
     required this.itemBuilder,
     this.trackColor,
     this.pillColor,
+    this.pillInk,
     this.trackRadius = 11,
     this.pillRadius = 8,
     this.padding = const EdgeInsets.all(3),
@@ -414,6 +465,7 @@ class FerrySlidingSegmented<T> extends StatefulWidget {
 class _FerrySlidingSegmentedState<T> extends State<FerrySlidingSegmented<T>> {
   final GlobalKey _stackKey = GlobalKey();
   late List<GlobalKey> _itemKeys;
+  int _measuredIndex = -1;
   double? _pillLeft;
   double? _pillWidth;
   double? _pillHeight;
@@ -460,14 +512,13 @@ class _FerrySlidingSegmentedState<T> extends State<FerrySlidingSegmented<T>> {
     final nextWidth = itemBox.size.width;
     final nextHeight = itemBox.size.height;
 
-    final changed = _pillLeft == null ||
-        (_pillLeft! - nextLeft).abs() > 0.5 ||
-        (_pillWidth! - nextWidth).abs() > 0.5 ||
-        (_pillHeight! - nextHeight).abs() > 0.5;
+    final changed =
+        _pillLeft == null || (_pillLeft! - nextLeft).abs() > 0.5 || (_pillWidth! - nextWidth).abs() > 0.5 || (_pillHeight! - nextHeight).abs() > 0.5;
     if (!changed) return;
 
     final wasNull = _pillLeft == null;
     setState(() {
+      _measuredIndex = idx;
       _pillLeft = nextLeft;
       _pillWidth = nextWidth;
       _pillHeight = nextHeight;
@@ -480,12 +531,46 @@ class _FerrySlidingSegmentedState<T> extends State<FerrySlidingSegmented<T>> {
   Widget build(BuildContext context) {
     final p = FerryPalette.ofContext(context);
     final pillColor = widget.pillColor ?? p.card;
-    final shadow = widget.pillShadow ??
-        (!p.isDark ? const [BoxShadow(color: Color(0x14142E24), blurRadius: 4, offset: Offset(0, 1))] : null);
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    // Reduced motion must also cover the frame before the post-layout measure.
+    final inline = _pillLeft == null || (reduced && _measuredIndex != widget.values.indexOf(widget.value));
+    final shadow = widget.pillShadow ?? (!p.isDark ? const [BoxShadow(color: Color(0x14142E24), blurRadius: 4, offset: Offset(0, 1))] : null);
 
     // 计数或文案动态变化导致宽度改变时，下一帧同步滑块尺寸。
     _scheduleMeasure();
 
+    final decoration = BoxDecoration(
+      color: pillColor,
+      borderRadius: BorderRadius.circular(widget.pillRadius),
+      boxShadow: shadow,
+    );
+    final ink = widget.pillInk;
+    final labels = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: List.generate(widget.values.length, (i) {
+        final item = widget.values[i];
+        final selected = item == widget.value;
+        return KeyedSubtree(
+          key: _itemKeys[i],
+          child: FerryHover(
+            selected: selected,
+            focusRadius: widget.pillRadius,
+            onTap: () => widget.onChanged(item),
+            builder: (context, hover) {
+              final content = widget.itemBuilder(context, item, selected, hover);
+              if (!inline || !selected) return content;
+              return DecoratedBox(
+                decoration: decoration,
+                child: ink == null ? content : ColorFiltered(colorFilter: ColorFilter.mode(ink, BlendMode.srcIn), child: content),
+              );
+            },
+          ),
+        );
+      }),
+    );
+    final duration = _animate && !reduced ? widget.duration : Duration.zero;
+    final target = inline ? null : Rect.fromLTWH(_pillLeft!, 0, _pillWidth!, _pillHeight!);
+    final pill = IgnorePointer(child: DecoratedBox(decoration: decoration));
     return Container(
       padding: widget.padding,
       decoration: BoxDecoration(
@@ -493,53 +578,46 @@ class _FerrySlidingSegmentedState<T> extends State<FerrySlidingSegmented<T>> {
         borderRadius: BorderRadius.circular(widget.trackRadius),
         border: widget.trackBorder,
       ),
-      child: Stack(
-        key: _stackKey,
-        children: [
-          if (_pillLeft != null && _pillWidth != null && _pillHeight != null)
-            AnimatedPositioned(
-              duration: _animate ? widget.duration : Duration.zero,
+      child: ink != null && target != null
+          // A solid accent pill needs its foreground to follow the exact same
+          // edge. One text layer and a hard stop avoid a pale mid-transition.
+          ? TweenAnimationBuilder<Rect?>(
+              tween: RectTween(begin: target, end: target),
+              duration: duration,
               curve: Curves.easeOutCubic,
-              left: _pillLeft!,
-              top: 0,
-              width: _pillWidth!,
-              height: _pillHeight!,
-              child: IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: pillColor,
-                    borderRadius: BorderRadius.circular(widget.pillRadius),
-                    boxShadow: shadow,
+              child: labels,
+              builder: (context, value, child) {
+                final rect = value!;
+                final clear = ink.withValues(alpha: 0);
+                return Stack(
+                  key: _stackKey,
+                  children: [
+                    Positioned.fromRect(rect: rect, child: pill),
+                    ShaderMask(
+                      blendMode: BlendMode.srcATop,
+                      shaderCallback: (bounds) => LinearGradient(
+                        colors: [clear, ink, ink, clear],
+                        stops: const [0, 0, 1, 1],
+                      ).createShader(rect),
+                      child: child,
+                    ),
+                  ],
+                );
+              },
+            )
+          : Stack(
+              key: _stackKey,
+              children: [
+                if (target != null)
+                  AnimatedPositioned.fromRect(
+                    duration: duration,
+                    curve: Curves.easeOutCubic,
+                    rect: target,
+                    child: pill,
                   ),
-                ),
-              ),
+                labels,
+              ],
             ),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: List.generate(widget.values.length, (i) {
-              final item = widget.values[i];
-              final selected = item == widget.value;
-              return KeyedSubtree(
-                key: _itemKeys[i],
-                child: FerryHover(
-                  onTap: () => widget.onChanged(item),
-                  builder: (context, hover) => DecoratedBox(
-                    // 首帧尚未量出坐标时兜底画选中底，消除首帧闪白。
-                    decoration: _pillLeft == null && selected
-                        ? BoxDecoration(
-                            color: pillColor,
-                            borderRadius: BorderRadius.circular(widget.pillRadius),
-                            boxShadow: shadow,
-                          )
-                        : const BoxDecoration(),
-                    child: widget.itemBuilder(context, item, selected, hover),
-                  ),
-                ),
-              );
-            }),
-          ),
-        ],
-      ),
     );
   }
 }
@@ -563,9 +641,10 @@ class FerrySegmented<T> extends StatelessWidget {
       itemBuilder: (context, item, selected, hover) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
         child: AnimatedDefaultTextStyle(
-          duration: const Duration(milliseconds: 180),
+          duration: FerryThemeFrame.inkDuration(context, 180),
           curve: Curves.easeOutCubic,
           style: TextStyle(
+            fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
             fontSize: 13,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             color: selected ? p.text : (hover ? p.text : p.text2),
@@ -581,10 +660,11 @@ class FerrySegmented<T> extends StatelessWidget {
 class FerrySettingRow extends StatelessWidget {
   final String label;
   final String? description;
+  final Color? descriptionColor;
   final Widget trailing;
   final bool divider;
 
-  const FerrySettingRow({required this.label, required this.trailing, this.description, this.divider = true, super.key});
+  const FerrySettingRow({required this.label, required this.trailing, this.description, this.descriptionColor, this.divider = true, super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -608,7 +688,7 @@ class FerrySettingRow extends StatelessWidget {
                 ),
                 if (description != null) ...[
                   const SizedBox(height: 2),
-                  Text(description!, style: TextStyle(fontSize: 11.5, color: p.text3)),
+                  Text(description!, style: TextStyle(fontSize: 11.5, color: descriptionColor ?? p.text3)),
                 ],
               ],
             ),
@@ -625,6 +705,7 @@ class FerrySettingRow extends StatelessWidget {
 class FerrySwitchRow extends StatelessWidget {
   final String label;
   final String? description;
+  final Color? descriptionColor;
   final bool value;
   final ValueChanged<bool>? onChanged;
   final bool divider;
@@ -634,6 +715,7 @@ class FerrySwitchRow extends StatelessWidget {
     required this.value,
     required this.onChanged,
     this.description,
+    this.descriptionColor,
     this.divider = true,
     super.key,
   });
@@ -643,6 +725,7 @@ class FerrySwitchRow extends StatelessWidget {
     return FerrySettingRow(
       label: label,
       description: description,
+      descriptionColor: descriptionColor,
       divider: divider,
       trailing: FerrySwitch(value: value, onChanged: onChanged),
     );

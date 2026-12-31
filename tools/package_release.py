@@ -9,12 +9,17 @@ import subprocess
 import zipfile
 
 from build_windows import check_paths
-from release_notices import collect, DESKTOP, RELEASE, ROOT, require
+from release_notices import ANDROID_TARGETS, ANDROID_TEXTS, DESKTOP, RELEASE, ROOT, check_android, collect, require
 
 APP = ROOT / "android/app"
 APK = APP / "build/outputs/apk/release/app-release.apk"
 OUT = ROOT / "dist"
 LEGAL = ("LICENSE", "NOTICE", "BRANDING.md", "THIRD_PARTY_NOTICES.md")
+ANDROID_NOTICES = (*LEGAL, "licenses/android.tsv", "licenses/rust-android.tsv",
+                   *("licenses/android/" + name for name in ANDROID_TEXTS),
+                   "android/app/src/main/assets/ferry-licenses/SCANNER-LICENSE.txt",
+                   "android/app/src/main/assets/ferry-licenses/SCANNER-NOTICE.txt")
+INVENTORIES = {"android.tsv", "rust-android.tsv", "rust-windows.tsv", "dart.tsv", "cargokit-build.tsv"}
 PAGES = ("download.html", "error-403.html", "upload.html")
 
 
@@ -28,6 +33,29 @@ def version():
 
 def command(*args):
     return subprocess.check_output([str(arg) for arg in args], encoding="utf-8", errors="replace")
+
+
+def verify_android_assets(archive):
+    names = archive.namelist()
+    require(len(names) == len(set(names)), "Duplicate APK entry")
+    prefix = "assets/ferry-licenses/"
+    expected = {prefix + Path(name).name: ROOT / name for name in ANDROID_NOTICES}
+    require(len(expected) == len(ANDROID_NOTICES), "Duplicate APK notice destination")
+    require({name for name in names if name.startswith(prefix) and not name.endswith("/")} == expected.keys(),
+            "Review APK notice list")
+    for name, path in expected.items():
+        require(archive.read(name) == path.read_bytes(), f"Stale APK notice: {name}")
+    # Android's three Linux ABIs have distinct ELF classes and machine identifiers.
+    formats = {"arm64-v8a": (2, 183), "armeabi-v7a": (1, 40), "x86_64": (2, 62)}
+    libraries = {f"lib/{abi}/libferry_remote.so": abi for abi in ANDROID_TARGETS}
+    require({name for name in names if name.endswith("/libferry_remote.so")} == libraries.keys(),
+            "Missing or unexpected Android native library")
+    for name, abi in libraries.items():
+        with archive.open(name) as library:
+            header = library.read(20)
+        elf_class, machine = formats[abi]
+        require(header[:6] == b"\x7fELF" + bytes([elf_class, 1])
+                and header[16:20] == bytes([3, 0, machine, 0]), f"Wrong Android native library: {abi}")
 
 
 def android(release, cert):
@@ -51,10 +79,8 @@ def android(release, cert):
         require(archive.testzip() is None, "APK integrity failure")
         for name in archive.namelist():
             require(not re.search(r"(?i)\.(?:p12|pfx|pem|jks|keystore|key|dpapi)$", name), "Private material in APK")
-        for name in (*LEGAL, "licenses/android.tsv"):
-            path = ROOT / name
-            require(archive.read("assets/ferry-licenses/" + path.name) == path.read_bytes(),
-                    f"Missing or stale APK notice: {name}")
+        verify_android_assets(archive)
+    check_android()
     print(f"Android certificate SHA-256 {digests[0]}")
     return APK.read_bytes()
 
@@ -73,9 +99,9 @@ def release_assets():
         result["web/" + page] = (DESKTOP / "packages/core/assets/web" / page).read_bytes()
     for name in LEGAL:
         result[name] = (ROOT / name).read_bytes()
-    for path in sorted((ROOT / "licenses").glob("*.tsv")):
-        require(path.name in ("android.tsv", "rust-windows.tsv", "dart.tsv", "cargokit-build.tsv"),
-                "Unexpected inventory")
+    inventories = sorted((ROOT / "licenses").glob("*.tsv"))
+    require({path.name for path in inventories} == INVENTORIES, "Missing or unexpected inventory")
+    for path in inventories:
         result["licenses/" + path.name] = path.read_bytes()
     for file, text in collect().items():
         result["licenses/" + file] = text.encode("utf-8")

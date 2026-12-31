@@ -141,7 +141,7 @@ fun PillButton(
 ) {
     val c = Ferry.colors
     val (bg, fg) = when (style) {
-        PillStyle.Accent -> c.accent to Color.White
+        PillStyle.Accent -> c.accent to c.onAccent
         PillStyle.Soft -> c.accentSoft to c.onAccentSoft
         PillStyle.Neutral -> c.fill to c.text2
         PillStyle.Danger -> c.dangerSoft to c.danger
@@ -190,7 +190,7 @@ fun PrimaryButton(
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val fg = if (enabled) Color.White else c.text3
+        val fg = if (enabled) c.onAccent else c.text3
         if (icon != null) {
             Icon(icon, null, tint = fg, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
@@ -288,6 +288,7 @@ fun FileRow(
     subtitle: String,
     onDelete: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    onSend: (() -> Unit)? = null,
 ) {
     val c = Ferry.colors
     Row(
@@ -313,6 +314,7 @@ fun FileRow(
             Spacer(Modifier.height(1.dp))
             Text(subtitle, color = c.text3, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        if (onSend != null) PillButton("发送", onSend)
         if (onDelete != null) {
             Box(
                 Modifier

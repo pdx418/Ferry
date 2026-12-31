@@ -37,12 +37,7 @@ class ChangeTabAction extends ReduxAction<HomePageController, HomePageVm> {
 
   @override
   HomePageVm reduce() {
-    // Ferry patch (v0.6): PageView 被 AnimatedSwitcher 取代后，
-    // controller 不再 attach 到任何 PageView。jumpToPage 在没有 client 时
-    // 会抛 "Bad state: No element"（ScrollController.position 里 List.single）。
-    //
-    // 现在切换 Tab 由 AnimatedSwitcher 的 key 驱动，controller 只是
-    // 保留给拖放/键盘导航等历史接口用。所以这里只在真的 attach 时才跳页。
+    // Only older hosts attach a PageView. The home viewport observes currentTab directly.
     if (state.controller.hasClients) {
       state.controller.jumpToPage(tab.index);
     }

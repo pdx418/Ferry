@@ -3,7 +3,7 @@ import 'dart:convert' show utf8;
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:localsend_app/config/theme.dart';
@@ -16,14 +16,21 @@ import 'package:localsend_app/provider/network/scan_facade.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
 import 'package:localsend_app/provider/outbox.dart';
 import 'package:localsend_app/provider/realtime_hub_provider.dart';
+import 'package:localsend_app/provider/remote/native_bridge.dart';
+import 'package:localsend_app/provider/remote/remote_runtime.dart';
+import 'package:localsend_app/provider/remote/remote_store.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
+import 'package:localsend_app/util/favorites.dart';
 import 'package:localsend_app/util/markdown_helper.dart';
 import 'package:localsend_app/util/native/directories.dart';
+import 'package:localsend_app/util/remote_privacy.dart';
 import 'package:localsend_app/util/ui/snackbar.dart';
 import 'package:localsend_app/widget/dialogs/bt_offer_dialog.dart' show humanSize;
 import 'package:localsend_app/widget/ferry_ui.dart';
 import 'package:localsend_app/widget/outbox_dialog.dart';
 import 'package:localsend_app/widget/realtime_context_menu.dart';
+import 'package:localsend_app/widget/remote_transfers.dart';
+import 'package:localsend_app/widget/remote_ui.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:localsend_isolates/model/file_type.dart';
 import 'package:pasteboard/pasteboard.dart';
@@ -61,8 +68,12 @@ class _RtTarget {
   final String subtitle;
   final bool isBt;
   final Device? wifiDevice;
-  String get recipient => isBt ? key : RealtimePresence.endpoint(wifiDevice!);
-  String get channel => isBt ? '蓝牙' : 'Wi-Fi';
+  final bool offline;
+  final bool unbound;
+  bool get isRemote => key.startsWith('remote:');
+  String get recipient => unbound || isBt || isRemote ? key : RealtimePresence.endpoint(wifiDevice!);
+  String get channel => isBt ? '蓝牙' : isRemote && wifiDevice == null ? '远程互传' : 'Wi-Fi';
+  String get tag => offline ? '离线' : isRemote && wifiDevice == null ? '远程' : channel;
 
   const _RtTarget({
     required this.key,
@@ -70,6 +81,8 @@ class _RtTarget {
     required this.subtitle,
     required this.isBt,
     this.wifiDevice,
+    this.offline = false,
+    this.unbound = false,
   });
 }
 
@@ -157,12 +170,25 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
   _RtTarget? _currentActiveTarget;
   final _presence = RealtimePresence();
   int _round = 0;
+  List<Object> _bindings = [];
+
+  void _refreshBindings() {
+    if (!mounted) return;
+    final state = ferryRemote.state;
+    final next = <Object>[
+      state.available,
+      for (final peer in state.targets) (peer.key, peer.name, peer.fingerprint, peer.online),
+    ];
+    if (listEquals(_bindings, next)) return;
+    setState(() => _bindings = next);
+  }
 
   @override
   void initState() {
     super.initState();
     _inputFocus = FocusNode(onKeyEvent: _handleInputKeyEvent);
     _inputFocus.addListener(_onFocusChanged);
+    ferryRemote.addListener(_refreshBindings);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _presence.start(_refreshDevices);
@@ -236,6 +262,7 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
 
   @override
   void dispose() {
+    ferryRemote.removeListener(_refreshBindings);
     _presence.dispose();
     _inputFocus.removeListener(_onFocusChanged);
     _inputUndo.dispose();
@@ -264,11 +291,29 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
     final btInfo = context.watch(
       btControllerProvider.select((s) => (connected: s.connected, peerAlias: s.peerAlias, peerAddress: s.peerAddress)),
     );
+    final display = ferryBox.displayName;
     final out = <_RtTarget>[];
+    final state = ferryRemote.state;
+    final bound = <_RtTarget>[];
+    for (final peer in state.targets) {
+      if (!peer.bound) continue;
+      final local = findBoundLan(peer, nearby);
+      final online = local != null || state.available && peer.online;
+      bound.add(_RtTarget(
+        key: peer.key,
+        name: display(peer.key, peer.name),
+        subtitle: local != null ? '已绑定 · 优先局域网' : online ? '${peer.channel} · 在线' : '${peer.channel} · 离线，可暂存',
+        isBt: false,
+        wifiDevice: local,
+        offline: !online,
+      ));
+    }
+    out.addAll(bound.where((target) => target.wifiDevice != null));
     for (final d in nearby) {
+      if (bound.any((target) => identical(d, target.wifiDevice))) continue;
       out.add(_RtTarget(
-        key: 'wifi:${d.fingerprint}',
-        name: d.alias,
+        key: d.https && canIdentifyDevice(d.fingerprint) ? 'wifi:${d.fingerprint}' : RealtimePresence.endpoint(d),
+        name: canIdentifyDevice(d.fingerprint) ? display(Receiver.wifi(d).key, d.alias) : d.alias,
         subtitle: '局域网 Wi-Fi · ${d.ip}',
         isBt: false,
         wifiDevice: d,
@@ -278,15 +323,44 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
       final alias = (btInfo.peerAlias != null && btInfo.peerAlias!.trim().isNotEmpty) ? btInfo.peerAlias!.trim() : '蓝牙手机';
       out.add(_RtTarget(
         key: 'bt:${btInfo.peerAddress ?? alias}',
-        name: alias,
+        name: display('bt:${btInfo.peerAddress ?? alias}', alias),
         subtitle: '蓝牙 SPP · 已连接',
         isBt: true,
       ));
     }
+    out.addAll(bound.where((target) => target.wifiDevice == null && !target.offline));
+    out.addAll(bound.where((target) => target.offline));
     return out;
   }
 
-  Future<void> _setTempDraftImage(Uint8List bytes, {String name = '剪贴板截图.png', String ext = 'png'}) async {
+  _RtTarget? _activeTarget(List<_RtTarget> targets, String? manualKey) {
+    if (manualKey == null) return targets.firstOrNull;
+    final exact = targets.where((target) => target.key == manualKey).firstOrNull;
+    if (exact != null) return exact;
+    // 手选的 HTTPS 设备被归入远程绑定后，只能跟随唯一、独立的证书指纹切换通道。
+    if (manualKey.startsWith('wifi:') && !manualKey.contains('@')) {
+      final fingerprint = manualKey.substring('wifi:'.length).toUpperCase();
+      if (canIdentifyDevice(fingerprint)) {
+        final matches = ferryRemote.state.peers.where((peer) => peer.line.isEmpty && peer.bound && peer.fingerprint.toUpperCase() == fingerprint).take(2).toList();
+        if (matches.length == 1) {
+          final verified = targets.where((target) => target.key == matches.single.key).firstOrNull;
+          if (verified != null) return verified;
+        }
+      }
+    }
+    // 离线、解绑或蓝牙断开时，保留草稿并要求重选，不能把下一次回车交给列表里的其他人。
+    return _RtTarget(
+      key: manualKey,
+      name: manualKey.startsWith('remote:') ? '原设备已解绑' : '原设备已离线',
+      subtitle: '请重新选择设备',
+      isBt: false,
+      offline: true,
+      unbound: true,
+    );
+  }
+
+  Future<void> _setTempDraftImage(Uint8List bytes, {required int epoch, String name = '剪贴板截图.png', String ext = 'png'}) async {
+    if (!mounted || !ClipboardPrivacy.canSync(epoch, '')) return;
     final tmp = await Directory.systemTemp.createTemp('ferry_rt_draft_');
     final file = File(p_path.join(tmp.path, 'draft.$ext'));
     final image = _DraftImage(
@@ -302,7 +376,7 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
       image.discardTemp();
       rethrow;
     }
-    if (!mounted) {
+    if (!mounted || !ClipboardPrivacy.canSync(epoch, '')) {
       image.discardTemp();
       return;
     }
@@ -317,6 +391,8 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
   }
 
   Future<void> _handlePaste(TextEditingController ctrl) async {
+    if (ClipboardPrivacy.paused) return;
+    final epoch = ClipboardPrivacy.generation;
     Uint8List? image;
     try {
       image = await Pasteboard.image;
@@ -326,7 +402,7 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
     if (!mounted) return;
     if (image != null && image.isNotEmpty) {
       try {
-        await _setTempDraftImage(image);
+        await _setTempDraftImage(image, epoch: epoch);
       } on FileSystemException {
         if (mounted) context.showSnackBar('无法保存剪贴板图片，请检查临时目录空间');
       }
@@ -340,7 +416,7 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
       if (mounted) context.showSnackBar('暂时无法读取剪贴板，请重试');
       return;
     }
-    if (!mounted || txt == null || txt.isEmpty) return;
+    if (!mounted || txt == null || txt.isEmpty || epoch != ClipboardPrivacy.generation) return;
     final value = ctrl.value;
     final selection = value.selection.isValid ? value.selection : TextSelection.collapsed(offset: value.text.length);
     ctrl.value = TextEditingValue(
@@ -350,16 +426,23 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
   }
 
   Future<void> _readSystemClipboard() async {
+    if (ClipboardPrivacy.paused) return;
+    final epoch = ClipboardPrivacy.generation;
     try {
       final imgBytes = await Pasteboard.image;
       if (imgBytes != null && imgBytes.isNotEmpty) {
-        await _setTempDraftImage(imgBytes);
+        await _setTempDraftImage(imgBytes, epoch: epoch);
         return;
       }
     } catch (_) {}
 
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final txt = data?.text ?? '';
+    if (!mounted || epoch != ClipboardPrivacy.generation) return;
+    if (hasPrivateFerryText(txt)) {
+      context.showSnackBar('已跳过敏感剪贴板内容，未发送或保存');
+      return;
+    }
     if (txt.trim().isEmpty) {
       if (mounted) context.showSnackBar('系统剪贴板里没有可用的文字或图片');
       return;
@@ -409,6 +492,60 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
     final text = _input.text.trim();
     final image = _draftImg;
     if (text.isEmpty && image == null) return;
+    if (target.unbound) {
+      context.showSnackBar('${target.name}，请重新选择设备');
+      return;
+    }
+    if (hasPrivateFerryText(text)) {
+      final confirmed = await confirmRemote(context, '确认发送敏感内容？', '这段文字可能含部署凭证、邀请码或带密钥的链接，请确认接收设备可信。本条消息不会自动写入实时历史文件。', '确认发送');
+      if (!confirmed ||
+          !mounted ||
+          _sending ||
+          _currentActiveTarget?.unbound == true ||
+          target.recipient != _currentActiveTarget?.recipient ||
+          _input.text.trim() != text ||
+          !identical(_draftImg, image)) {
+        return;
+      }
+    }
+    if (target.isRemote && utf8.encode(text).length > 64 * 1024) {
+      context.showSnackBar('远程文字最多 64 KB，请改存为 Markdown 文件');
+      return;
+    }
+    if (target.offline) {
+      final input = _input.text;
+      final peer = Receiver(target.key, target.name);
+      final auto = ferryBox.loaded && ferryBox.store.auto(peer);
+      setState(() => _sending = true);
+      try {
+        await remoteAction(context, () async {
+          final approved = await confirmRemote(
+            context,
+            '「${target.name}」暂时离线',
+            auto ? '上线后将自动发送本条消息，仍受流量设置限制。' : '保存本条消息的副本，原设备上线后提醒你确认发送。',
+            '加入待发送',
+          );
+          if (!approved || !mounted) return;
+          await ferryBox.enqueue(
+            peer,
+            [
+              if (image != null) snapshotFile(name: image.name, size: image.size, path: image.file.path),
+            ],
+            text: text,
+            ext: image?.ext ?? '',
+          );
+          if (!mounted) return;
+          if (_input.text == input && identical(_draftImg, image)) {
+            _input.clear();
+            _replaceDraftImage(null);
+          }
+          context.showSnackBar('已加入待发送');
+        });
+      } finally {
+        if (mounted) setState(() => _sending = false);
+      }
+      return;
+    }
 
     // 点击时把本次内容交给发送任务。之后输入的新内容始终归下一条草稿所有。
     _input.clear();
@@ -418,8 +555,27 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
 
   Future<void> _resend(RealtimeMessage msg, _RtTarget? target) async {
     if (_sending) return;
-    if (target == null) {
+    if (msg.failed) {
+      final existing = ferryRemote.state.sent('retry_${msg.id}');
+      if (existing != null) {
+        // 离线重发后接通局域网，也必须沿用原任务。不要重新走 LAN 应答。
+        if (existing.phase == 'done') {
+          context.showSnackBar('本条消息已送达，正在更新记录');
+        } else if (existing.terminal) {
+          await remoteAction(context, () => ferryRemote.act(existing, 'dismiss'));
+          if (mounted) context.showSnackBar('上次任务已结束，请再次确认重发');
+        } else {
+          await openRemoteTransfers(context);
+        }
+        return;
+      }
+    }
+    if (target == null || target.offline || target.unbound) {
       context.showSnackBar('当前没有在线设备，无法重发');
+      return;
+    }
+    if (_currentActiveTarget?.offline == true || target.recipient != _currentActiveTarget?.recipient) {
+      context.showSnackBar('设备已变化，请重新选择重发对象');
       return;
     }
     if (msg.needsRetryConfirmation(target.recipient)) {
@@ -438,7 +594,7 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
         ),
       );
       if (confirmed != true || !mounted || _sending) return;
-      if (target.recipient != _currentActiveTarget?.recipient) {
+      if (_currentActiveTarget?.offline == true || target.recipient != _currentActiveTarget?.recipient) {
         context.showSnackBar('设备已变化，请重新选择重发对象');
         return;
       }
@@ -470,7 +626,35 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
     final retry = history?.failed == true;
     File? stored;
     var restore = false;
+    var channel = target.channel;
+    var local = target.wifiDevice;
+    String? error;
     try {
+      if (target.isRemote) {
+        try {
+          final receiver = await ferryBox.verify(Receiver(target.key, target.name));
+          if (receiver == null) throw const RemoteError('原设备已离线或解绑，请确认发送对象后重试。');
+          local = receiver.lan;
+          if (local == null) {
+            channel = '远程互传';
+            await ferryRemote.send(
+              target.key,
+              RemoteDraft(
+                files: [if (image != null) snapshotFile(name: image.name, size: image.size, path: image.file.path)],
+                text: text,
+                kind: image == null ? 'realtimeText' : 'realtimeImage',
+                clientId: retry ? 'retry_${history!.id}' : null,
+              ),
+            );
+            // 送达回执由常驻控制器写入历史，切换页面也不会丢失。
+            if (mounted) context.showSnackBar('已提交远程消息，送达后显示在实时记录中');
+            return;
+          }
+          channel = 'Wi-Fi';
+        } catch (e) {
+          error = remoteError(e);
+        }
+      }
       if (image != null) {
         if (retry) {
           stored = image.file;
@@ -479,72 +663,85 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
           stored = await image.file.copy(copy.path);
         }
       }
-      String? error;
-      try {
-        if (stored != null && await stored.length() > maxRealtimeImageBytes) {
-          error = '图片超过 20 MB 上限，请改用「选择文件」发送';
-        } else if (target.isBt) {
-          final link = bluetooth.state;
-          final current = 'bt:${link.peerAddress ?? link.peerAlias ?? '蓝牙手机'}';
-          if (!link.connected || target.recipient != current) {
-            error = '蓝牙连接已变化，请重新选择设备';
-          } else if (link.busy) {
-            error = '蓝牙正在传输中，请稍候';
+      if (error == null) {
+        try {
+          if (stored != null && await stored.length() > maxRealtimeImageBytes) {
+            error = '图片超过 20 MB 上限，请改用「选择文件」发送';
+          } else if (target.isBt) {
+            final link = bluetooth.state;
+            final current = 'bt:${link.peerAddress ?? link.peerAlias ?? '蓝牙手机'}';
+            if (!link.connected || target.recipient != current) {
+              error = '蓝牙连接已变化，请重新选择设备';
+            } else if (link.busy) {
+              error = '蓝牙正在传输中，请稍候';
+            } else {
+              final ok = stored == null
+                  ? await bluetooth.sendClipboardText(text)
+                  : await bluetooth.sendRealtimeImage(imageFile: stored, ext: image!.ext, caption: text);
+              if (!ok) error = bluetooth.state.resultText ?? '蓝牙发送失败';
+            }
           } else {
-            final ok = stored == null
-                ? await bluetooth.sendClipboardText(text)
-                : await bluetooth.sendRealtimeImage(imageFile: stored, ext: image!.ext, caption: text);
-            if (!ok) error = bluetooth.state.resultText ?? '蓝牙发送失败';
-          }
-        } else {
-          final device = target.wifiDevice!;
-          final bytes = stored == null ? utf8.encode(text) : null;
-          final file = CrossFile(
-            name: stored == null ? ferryClipboardFileName : realtimeImageFileName(image!.ext),
-            fileType: stored == null ? FileType.text : FileType.image,
-            size: bytes?.length ?? await stored!.length(),
-            thumbnail: null,
-            asset: null,
-            path: stored?.path,
-            bytes: bytes,
-            lastModified: null,
-            lastAccessed: null,
-          );
-          error = await sender.startSession(
-            target: device,
-            files: [file],
-            background: true,
-            previewOverride: stored != null && text.isNotEmpty ? text : null,
-            closeOnError: true,
-          );
-          if (error != null && mounted && !(await _checkReceiver(device)) && mounted) {
-            error = '手机局域网接收不可用，请确认手机已开启接收';
-            _presence.forget(device);
-            final current = ref.read(nearbyDevicesProvider).devices[device.fingerprint];
-            if (current != null && RealtimePresence.endpoint(current) == target.recipient) {
-              ref.redux(nearbyDevicesProvider).dispatch(RemoveDeviceAction(device.fingerprint));
+            final device = local!;
+            final bytes = stored == null ? utf8.encode(text) : null;
+            final file = CrossFile(
+              name: stored == null ? ferryClipboardFileName : realtimeImageFileName(image!.ext),
+              fileType: stored == null ? FileType.text : FileType.image,
+              size: bytes?.length ?? await stored!.length(),
+              thumbnail: null,
+              asset: null,
+              path: stored?.path,
+              bytes: bytes,
+              lastModified: null,
+              lastAccessed: null,
+            );
+            error = await sender.startSession(
+              target: device,
+              files: [file],
+              background: true,
+              previewOverride: stored != null && text.isNotEmpty ? text : null,
+              closeOnError: true,
+            );
+            if (error != null && mounted && !(await _checkReceiver(device)) && mounted) {
+              error = '手机局域网接收不可用，请确认手机已开启接收';
+              _presence.forget(device);
+              final current = ref.read(nearbyDevicesProvider).devices[device.fingerprint];
+              if (current != null && RealtimePresence.endpoint(current) == RealtimePresence.endpoint(device)) {
+                ref.redux(nearbyDevicesProvider).dispatch(RemoveDeviceAction(device.fingerprint));
+              }
             }
           }
+        } catch (e) {
+          error = e.toString();
         }
-      } catch (e) {
-        error = e.toString();
       }
       if (retry) {
         await hub.updateMessageStatus(
           history!.id,
-          peerAlias: target.name, channel: target.channel, targetKey: target.recipient,
-          failed: error != null, errorMessage: error,
+          peerAlias: target.name,
+          channel: channel,
+          targetKey: target.recipient,
+          failed: error != null,
+          errorMessage: error,
         );
       } else if (stored != null) {
         await hub.addOutgoingImage(
-          peerAlias: target.name, channel: target.channel, targetKey: target.recipient,
-          storedFile: stored, imageName: image!.name, caption: text,
-          failed: error != null, errorMessage: error,
+          peerAlias: target.name,
+          channel: channel,
+          targetKey: target.recipient,
+          storedFile: stored,
+          imageName: image!.name,
+          caption: text,
+          failed: error != null,
+          errorMessage: error,
         );
       } else {
         await hub.addOutgoingText(
-          peerAlias: target.name, channel: target.channel, targetKey: target.recipient,
-          text: text, failed: error != null, errorMessage: error,
+          peerAlias: target.name,
+          channel: channel,
+          targetKey: target.recipient,
+          text: text,
+          failed: error != null,
+          errorMessage: error,
         );
       }
     } catch (e) {
@@ -823,12 +1020,7 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
       realtimeHubProvider.select((s) => (s.messages, s.autoCopy, s.enterToSend, s.manualTargetKey)),
     );
     final targets = _buildTargets(context);
-    // 规则：若本次打开软件期间手动改过且仍在线则保持手动选择；
-    // 否则优先局域网 Wi-Fi，无则蓝牙，两者皆无静默展示无弹窗。
-    final activeTarget = (manualTargetKey != null
-            ? targets.where((t) => t.key == manualTargetKey).firstOrNull
-            : null) ??
-        targets.firstOrNull;
+    final activeTarget = _activeTarget(targets, manualTargetKey);
     _currentActiveTarget = activeTarget;
 
     final allCount = messages.length;
@@ -860,8 +1052,8 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
 
     final connLabel = activeTarget == null
         ? '未连接设备'
-        : '${activeTarget.name} · ${activeTarget.isBt ? '蓝牙已连接' : 'Wi-Fi 已连接'}';
-    final connDotColor = activeTarget == null
+        : '${activeTarget.name} · ${activeTarget.unbound || activeTarget.isRemote ? activeTarget.subtitle : activeTarget.isBt ? '蓝牙已连接' : 'Wi-Fi 已连接'}';
+    final connDotColor = activeTarget == null || activeTarget.offline
         ? p.text3
         : (activeTarget.isBt ? p.blue : p.green);
 
@@ -886,7 +1078,7 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
                   Expanded(child: Align(alignment: Alignment.centerLeft, child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
-                      color: activeTarget == null
+                      color: activeTarget == null || activeTarget.offline
                           ? p.fill
                           : (activeTarget.isBt ? p.blueBg : p.greenBg),
                       borderRadius: BorderRadius.circular(20),
@@ -905,7 +1097,7 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
                             style: TextStyle(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,
-                              color: activeTarget == null
+                              color: activeTarget == null || activeTarget.offline
                                   ? p.text3
                                   : (activeTarget.isBt ? p.blue : p.green),
                             ),
@@ -1099,7 +1291,7 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
               ValueListenableBuilder<bool>(
                 valueListenable: _inputFocused,
                 builder: (context, focused, child) => AnimatedContainer(
-                  duration: const Duration(milliseconds: 160),
+                  duration: FerryThemeFrame.inkDuration(context, 160),
                   padding: const EdgeInsets.fromLTRB(14, 8, 12, 10),
                   decoration: BoxDecoration(
                     color: p.isDark ? const Color(0xFF1A231F) : Colors.white,
@@ -1288,8 +1480,8 @@ class _RealtimeTabState extends State<RealtimeTab> with Refena {
                         const SizedBox(width: 8),
                         _SendPrimaryButton(
                           sending: _sending,
-                          enabled: !_sending,
-                          offline: activeTarget == null,
+                          enabled: !_sending && activeTarget?.unbound != true,
+                          offline: activeTarget == null || activeTarget.offline,
                           enterToSend: enterToSend,
                           onTap: () => unawaited(_sendCurrent(activeTarget)),
                         ),
@@ -1354,8 +1546,16 @@ class _TargetPickerButtonState extends State<_TargetPickerButton> {
   Widget build(BuildContext context) {
     final p = FerryPalette.ofContext(context);
     final sel = widget.selected;
-    final tagColor = sel.isBt ? p.blue : p.green;
-    final tagBg = sel.isBt ? p.blueBg : p.greenBg;
+    final tagColor = sel.offline
+        ? p.text2
+        : sel.isBt
+        ? p.blue
+        : p.green;
+    final tagBg = sel.offline
+        ? p.fill
+        : sel.isBt
+        ? p.blueBg
+        : p.greenBg;
 
     return CompositedTransformTarget(
       link: _link,
@@ -1389,6 +1589,7 @@ class _TargetPickerButtonState extends State<_TargetPickerButton> {
                   color: Colors.transparent,
                   child: Container(
                     width: 288,
+                    constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.55),
                     padding: const EdgeInsets.fromLTRB(8, 10, 8, 8),
                     decoration: BoxDecoration(
                       color: p.card,
@@ -1402,39 +1603,42 @@ class _TargetPickerButtonState extends State<_TargetPickerButton> {
                         ),
                       ],
                     ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-                          child: Row(
-                            children: [
-                              Text(
-                                '选择发送目标',
-                                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.text3),
-                              ),
-                              const Spacer(),
-                              Text(
-                                '${widget.targets.length} 个在线',
-                                style: TextStyle(fontSize: 11, color: p.text3),
-                              ),
-                            ],
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+                            child: Row(
+                              children: [
+                                Text(
+                                  '选择发送目标',
+                                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.text3),
+                                ),
+                                const Spacer(),
+                                Text(
+                                  '${widget.targets.where((target) => !target.offline).length} 个在线',
+                                  style: TextStyle(fontSize: 11, color: p.text3),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                        for (var i = 0; i < widget.targets.length; i++) ...[
-                          if (i > 0) const SizedBox(height: 4),
-                          _TargetPopoverRow(
-                            target: widget.targets[i],
-                            selected: widget.targets[i].key == sel.key,
-                            onTap: () {
-                              final chosen = widget.targets[i];
-                              _close();
-                              widget.onSelected(chosen);
-                            },
-                          ),
+                          for (var i = 0; i < widget.targets.length; i++) ...[
+                            if (i > 0) const SizedBox(height: 4),
+                            _TargetPopoverRow(
+                              target: widget.targets[i],
+                              selected: widget.targets[i].key == sel.key,
+                              onTap: () {
+                                final chosen = widget.targets[i];
+                                _close();
+                                widget.onSelected(chosen);
+                              },
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
                   ),
                 ),
@@ -1446,7 +1650,7 @@ class _TargetPickerButtonState extends State<_TargetPickerButton> {
           onTap: _toggle,
           cursor: SystemMouseCursors.click,
           builder: (_, hover) => AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
+            duration: FerryThemeFrame.inkDuration(context, 140),
             height: 34,
             padding: const EdgeInsets.fromLTRB(10, 0, 8, 0),
             decoration: BoxDecoration(
@@ -1461,13 +1665,15 @@ class _TargetPickerButtonState extends State<_TargetPickerButton> {
               children: [
                 FerryDot(color: tagColor, size: 7),
                 const SizedBox(width: 7),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 160),
-                  child: Text(
-                    sel.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.text),
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 160),
+                    child: Text(
+                      sel.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.text),
+                    ),
                   ),
                 ),
                 const SizedBox(width: 6),
@@ -1478,7 +1684,7 @@ class _TargetPickerButtonState extends State<_TargetPickerButton> {
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Text(
-                    sel.isBt ? '蓝牙' : 'Wi-Fi',
+                    sel.tag,
                     style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: tagColor),
                   ),
                 ),
@@ -1511,10 +1717,12 @@ class _TargetPopoverRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = FerryPalette.ofContext(context);
-    final accent = target.isBt ? p.blue : p.green;
-    final accentBg = target.isBt ? p.blueBg : p.greenBg;
+    final accent = target.offline ? p.text2 : target.isBt ? p.blue : p.green;
+    final accentBg = target.offline ? p.fill : target.isBt ? p.blueBg : p.greenBg;
 
     return FerryHover(
+      selected: selected,
+      focusRadius: 12,
       onTap: onTap,
       cursor: SystemMouseCursors.click,
       builder: (_, hover) => Container(
@@ -1536,7 +1744,7 @@ class _TargetPopoverRow extends StatelessWidget {
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Icon(
-                target.isBt ? Icons.bluetooth_rounded : Icons.wifi_rounded,
+                target.isRemote ? Icons.devices_rounded : target.isBt ? Icons.bluetooth_rounded : Icons.wifi_rounded,
                 size: 18,
                 color: accent,
               ),
@@ -1609,9 +1817,10 @@ class _FilterChipContent extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           AnimatedDefaultTextStyle(
-            duration: const Duration(milliseconds: 160),
+            duration: FerryThemeFrame.inkDuration(context, 160),
             curve: Curves.easeOutCubic,
             style: TextStyle(
+              fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
               fontSize: 12,
               fontWeight: active ? FontWeight.w700 : FontWeight.w500,
               color: active ? p.text : (hover ? p.text : p.text2),
@@ -1620,12 +1829,13 @@ class _FilterChipContent extends StatelessWidget {
           ),
           const SizedBox(width: 4),
           AnimatedDefaultTextStyle(
-            duration: const Duration(milliseconds: 160),
+            duration: FerryThemeFrame.inkDuration(context, 160),
             curve: Curves.easeOutCubic,
             style: TextStyle(
+              fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
               fontSize: 11,
               fontWeight: FontWeight.w600,
-              color: active ? p.accent : p.text3,
+              color: active ? p.onAccentSoft : p.text3,
             ),
             child: Text('$count'),
           ),
@@ -1654,7 +1864,7 @@ class _HoverClearButton extends StatelessWidget {
       onTap: onTap,
       cursor: SystemMouseCursors.click,
       builder: (_, hover) => AnimatedContainer(
-        duration: const Duration(milliseconds: 130),
+        duration: FerryThemeFrame.inkDuration(context, 130),
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
         decoration: BoxDecoration(
           color: hover ? p.redBg : p.redBg.withValues(alpha: 0),
@@ -1698,7 +1908,7 @@ class _ComposerToolButton extends StatelessWidget {
       onTap: onTap,
       cursor: SystemMouseCursors.click,
       builder: (_, hover) => AnimatedContainer(
-        duration: const Duration(milliseconds: 130),
+        duration: FerryThemeFrame.inkDuration(context, 130),
         height: 32,
         padding: const EdgeInsets.symmetric(horizontal: 10),
         decoration: BoxDecoration(
@@ -1738,7 +1948,7 @@ class _EnterSendToggle extends StatelessWidget {
       onTap: onToggle,
       cursor: SystemMouseCursors.click,
       builder: (_, hover) => AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
+        duration: FerryThemeFrame.inkDuration(context, 140),
         height: 30,
         padding: const EdgeInsets.symmetric(horizontal: 9),
         decoration: BoxDecoration(
@@ -1804,7 +2014,7 @@ class _SendPrimaryButton extends StatelessWidget {
       onTap: enabled ? onTap : null,
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
       builder: (_, hover) => AnimatedContainer(
-        duration: const Duration(milliseconds: 130),
+        duration: FerryThemeFrame.inkDuration(context, 130),
         height: 34,
         padding: const EdgeInsets.symmetric(horizontal: 13),
         decoration: BoxDecoration(
@@ -1817,7 +2027,7 @@ class _SendPrimaryButton extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              sending ? '发送中…' : offline ? '暂存' : '发送',
+              sending ? '发送中…' : !enabled ? '请重选' : offline ? '暂存' : '发送',
               style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w700,
@@ -2126,7 +2336,10 @@ class _RealtimeBubbleState extends State<_RealtimeBubble> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(isMe ? '我 → ${msg.peerAlias}' : msg.peerAlias, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: p.text2)),
+                  Flexible(
+                    child: Text(isMe ? '我 → ${msg.peerAlias}' : msg.peerAlias, maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: p.text2)),
+                  ),
                   const SizedBox(width: 6),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
@@ -2140,7 +2353,7 @@ class _RealtimeBubbleState extends State<_RealtimeBubble> {
                         FerryDot(color: isBt ? p.blue : p.green, size: 5),
                         const SizedBox(width: 4),
                         Text(
-                          isBt ? '蓝牙' : '局域网',
+                          msg.channel == 'Wi-Fi' ? '局域网' : msg.channel,
                           style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: isBt ? p.blue : p.green),
                         ),
                       ],
@@ -2315,7 +2528,7 @@ class _CopyPillButton extends StatelessWidget {
       onTap: onTap,
       cursor: SystemMouseCursors.click,
       builder: (_, hover) => AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
+        duration: FerryThemeFrame.inkDuration(context, 140),
         height: 28,
         padding: const EdgeInsets.symmetric(horizontal: 9),
         decoration: BoxDecoration(
@@ -2371,7 +2584,7 @@ class _HoverIconAct extends StatelessWidget {
       onTap: onTap,
       cursor: SystemMouseCursors.click,
       builder: (_, hover) => AnimatedContainer(
-        duration: const Duration(milliseconds: 120),
+        duration: FerryThemeFrame.inkDuration(context, 120),
         height: 28,
         padding: EdgeInsets.symmetric(horizontal: label != null ? 8 : 6),
         decoration: BoxDecoration(
@@ -2408,7 +2621,7 @@ class _HoverDeleteAct extends StatelessWidget {
       onTap: onTap,
       cursor: SystemMouseCursors.click,
       builder: (_, hover) => AnimatedContainer(
-        duration: const Duration(milliseconds: 120),
+        duration: FerryThemeFrame.inkDuration(context, 120),
         width: 28,
         height: 28,
         decoration: BoxDecoration(

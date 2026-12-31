@@ -32,6 +32,7 @@ class FlutterWindow : public Win32Window {
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> quick_send_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> appearance_;
   int hotkey_id_ = 0;
   int hotkey_key_ = 0;
 };

@@ -7,11 +7,16 @@ import 'package:localsend_app/config/theme.dart';
 import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/model/persistence/color_mode.dart';
 import 'package:localsend_app/pages/changelog_page.dart';
+import 'package:localsend_app/pages/remote/remote_page.dart';
 import 'package:localsend_app/pages/settings/network_interfaces_page.dart';
 import 'package:localsend_app/pages/tabs/settings_tab_controller.dart';
 import 'package:localsend_app/pages/tabs/settings_tab_vm.dart';
 import 'package:localsend_app/provider/network/server/server_provider.dart';
+import 'package:localsend_app/provider/outbox.dart';
+import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_app/provider/realtime_hub_provider.dart';
+import 'package:localsend_app/provider/receive_history_provider.dart';
+import 'package:localsend_app/provider/remote/remote_runtime.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/provider/version_provider.dart';
 import 'package:localsend_app/util/alias_generator.dart';
@@ -24,20 +29,29 @@ import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/widget/dialogs/encryption_disabled_notice.dart';
 import 'package:localsend_app/widget/dialogs/pin_dialog.dart';
 import 'package:localsend_app/widget/dialogs/quick_save_from_favorites_notice.dart';
-import 'package:localsend_app/widget/dialogs/quick_save_notice.dart';
+import 'package:localsend_app/widget/ferry_setting_links.dart';
 import 'package:localsend_app/widget/ferry_ui.dart';
+import 'package:localsend_app/widget/outbox_dialog.dart';
 import 'package:localsend_app/widget/quick_send.dart';
+import 'package:localsend_app/widget/remote_transfers.dart';
+import 'package:localsend_app/widget/remote_ui.dart';
 import 'package:localsend_isolates/constants.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:routerino/routerino.dart';
 
-enum _SettingsSection { general, receive, network }
+enum _SettingsSection {
+  home('设置'),
+  rules('免确认设置'),
+  general('外观与偏好'),
+  receive('接收与保存'),
+  network('本地与蓝牙')
+  ;
 
-/// 设置页（Ferry v0.7 · Forest Sage）。
-///
-/// 顶部分段控件「通用 | 接收 | 网络与高级」，每段一屏，不再长滚动。
-/// 每个开关调用的 provider 方法与 v0.6 完全相同，只换了外观。
+  final String title;
+  const _SettingsSection(this.title);
+}
+
 class SettingsTab extends StatefulWidget {
   const SettingsTab();
 
@@ -46,56 +60,269 @@ class SettingsTab extends StatefulWidget {
 }
 
 class _SettingsTabState extends State<SettingsTab> {
-  // 跨 Tab 切换保留上次停留的分段（SettingsTab 会被销毁重建）。
-  static _SettingsSection _lastSection = _SettingsSection.general;
-  _SettingsSection _section = _lastSection;
+  _SettingsSection _section = _SettingsSection.home;
+  void open(_SettingsSection section) => setState(() => _section = section);
+
+  @override
+  Widget build(BuildContext context) => ViewModelBuilder(
+    provider: (ref) => settingsTabControllerProvider,
+    builder: (context, vm) {
+      final p = FerryPalette.ofContext(context);
+      final version = context.ref
+          .watch(versionProvider)
+          .maybeWhen(
+            data: (v) => 'Ferry ${v.version}',
+            orElse: () => 'Ferry',
+          );
+      return KeyedSubtree(
+        key: ValueKey(_section),
+        child: FerryPage(
+          title: _section.title,
+          trailing: _section == _SettingsSection.home
+              ? Text(version, style: TextStyle(fontSize: 12, color: p.text3))
+              : FerryButton(
+                  label: '返回设置',
+                  icon: Icons.arrow_back_rounded,
+                  compact: true,
+                  style: FerryButtonStyle.secondary,
+                  onTap: () => open(_SettingsSection.home),
+                ),
+          children: [
+            switch (_section) {
+              _SettingsSection.home => ListenableBuilder(
+                listenable: Listenable.merge([ferryRemote, ferryBox]),
+                builder: (context, _) {
+                  final remote = ferryRemote.state;
+                  final prefs = context.ref.read(persistenceProvider);
+                  final count = ferryBox.loaded ? ferryBox.store.jobs.length : 0;
+                  final sending = _lines.keys.where(prefs.skipSendConfirmation).length;
+                  final receiving = _lines.keys.where((id) => _receives(vm, id)).length;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      FerryLinkGroup('收发与保存', [
+                        FerrySettingLink(Icons.bolt_outlined, '免确认设置', '直接发送 $sending/4 · 自动接收 $receiving/4', () => open(_SettingsSection.rules)),
+                        FerrySettingLink(Icons.folder_outlined, '接收与保存', '保存位置、接收历史保留数量', () => open(_SettingsSection.receive)),
+                        FerrySettingLink(Icons.schedule_rounded, '待发送', '管理待发任务和上线自动发送', () => openOutbox(context), value: '$count 项'),
+                      ]),
+                      FerryLinkGroup('设备与连接', [
+                        if (Platform.isWindows) ...[
+                          FerrySettingLink(Icons.language_rounded, '远程互传', '国内线路、国外线路、个人自建', () => openRemoteSettings(context)),
+                          FerrySettingLink(
+                            Icons.devices_rounded,
+                            '绑定设备',
+                            '分线路配对、改名和解绑',
+                            () => openDevicePairing(context),
+                            value: '${remote.targets.length} 个绑定',
+                          ),
+                          FerrySettingLink(
+                            Icons.pie_chart_outline_rounded,
+                            '线路用量与限制',
+                            'EMQX ${remoteBudget(remote.emqxLimit)} · ${remote.personal ? "个人自建" : "Cloudflare"} ${remoteBudget(remote.limit)} / 月',
+                            () => openRemoteTraffic(context),
+                          ),
+                          if (remote.tasks.isNotEmpty)
+                            FerrySettingLink(Icons.swap_horiz_rounded, '远程传输', '查看待处理任务和进度', () => openRemoteTransfers(context)),
+                        ],
+                        FerrySettingLink(Icons.wifi_rounded, '本地与蓝牙', '管理本机名称、局域网监听和网络接口', () => open(_SettingsSection.network)),
+                      ]),
+                      FerryLinkGroup('偏好', [
+                        FerrySettingLink(
+                          Icons.light_mode_outlined,
+                          '外观与偏好',
+                          '主题、语言和动画',
+                          () => open(_SettingsSection.general),
+                          value: p.isDark ? '深色' : '浅色',
+                        ),
+                        FerrySettingLink(
+                          Icons.info_outline_rounded,
+                          '关于 Ferry',
+                          '版本信息与更新记录',
+                          () => context.push(() => const ChangelogPage()),
+                          value: version,
+                        ),
+                      ]),
+                    ],
+                  );
+                },
+              ),
+              _SettingsSection.rules => _PermissionMatrix(vm),
+              _SettingsSection.receive => _ReceiveSection(vm: vm),
+              _SettingsSection.general => _GeneralSection(vm: vm),
+              _SettingsSection.network => _NetworkSection(vm: vm),
+            },
+          ],
+        ),
+      );
+    },
+  );
+}
+
+Map<String, String> get _lines => {'lan': '局域网', 'bt': '蓝牙', 'cloud': ferryRemote.state.personal ? '个人自建直连' : 'Cloudflare 直连', 'emqx': 'EMQX 直连'};
+bool _receives(SettingsTabVm vm, String id) => switch (id) {
+  'lan' => vm.settings.quickSave,
+  'bt' => vm.settings.quickSaveBluetooth,
+  _ => ferryRemote.receivesOn(id),
+};
+
+class _PermissionMatrix extends StatefulWidget {
+  final SettingsTabVm vm;
+  const _PermissionMatrix(this.vm);
+  @override
+  State<_PermissionMatrix> createState() => _PermissionMatrixState();
+}
+
+class _PermissionMatrixState extends State<_PermissionMatrix> {
+  Future<void> receive(String id, bool value) async {
+    final ref = context.ref;
+    if (value &&
+        !await confirmRemote(context, '允许${_lines[id]}自动接收？', switch (id) {
+          'lan' => '局域网中的设备可直接发文件到你的保存目录。请仅在可信网络内开启。',
+          'bt' => '已连接的蓝牙设备可直接发文件到你的保存目录。',
+          _ => '只对这条线路当前已绑定的设备生效。将关闭每次询问接收目录。',
+        }, '允许')) {
+      return;
+    }
+    if (!mounted) return;
+    switch (id) {
+      case 'lan':
+        if (value && widget.vm.settings.quickSaveFromFavorites) {
+          await ref.notifier(settingsProvider).setQuickSaveFromFavorites(false);
+        }
+        await ref.notifier(settingsProvider).setQuickSave(value);
+      case 'bt':
+        await ref.notifier(settingsProvider).setQuickSaveBluetooth(value);
+      default:
+        ferryRemote.setReceiveLine(id, value);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return ViewModelBuilder(
-      provider: (ref) => settingsTabControllerProvider,
-      builder: (context, vm) {
-        final p = FerryPalette.ofContext(context);
-        return FerryPage(
-          title: t.settingsTab.title,
-          trailing: context.ref
-              .watch(versionProvider)
-              .maybeWhen(
-                data: (version) => Text('Ferry ${version.version}', style: TextStyle(fontSize: 12, color: p.text3)),
-                orElse: () => const SizedBox(),
-              ),
-          children: [
-            Align(
-              alignment: Alignment.centerLeft,
-              child: FerrySegmented<_SettingsSection>(
-                value: _section,
-                segments: [
-                  (_SettingsSection.general, t.settingsTab.general.title),
-                  (_SettingsSection.receive, t.settingsTab.receive.title),
-                  (_SettingsSection.network, '网络与高级'),
+    final prefs = context.ref.read(persistenceProvider);
+    final p = FerryPalette.ofContext(context);
+    return ListenableBuilder(
+      listenable: ferryRemote,
+      builder: (context, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _Group(
+            children: [
+              Table(
+                columnWidths: const {0: FlexColumnWidth(), 1: FixedColumnWidth(84), 2: FixedColumnWidth(84)},
+                defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+                children: [
+                  TableRow(
+                    children: [
+                      for (final name in ['传输方式', '直接发送', '自动接收'])
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          child: Text(
+                            name,
+                            textAlign: name == '传输方式' ? TextAlign.left : TextAlign.center,
+                            style: TextStyle(fontSize: 13, color: p.text2),
+                          ),
+                        ),
+                    ],
+                  ),
+                  for (final e in _lines.entries)
+                    TableRow(
+                      decoration: BoxDecoration(
+                        border: Border(top: BorderSide(color: p.border)),
+                      ),
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 18),
+                          child: Text(
+                            e.value,
+                            style: TextStyle(fontWeight: FontWeight.w600, color: p.text),
+                          ),
+                        ),
+                        Center(
+                          child: Semantics(
+                            label: '${e.value}直接发送',
+                            child: FerrySwitch(
+                              value: prefs.skipSendConfirmation(e.key),
+                              onChanged: (v) async {
+                                await prefs.setSkipSendConfirmation(e.key, v);
+                                if (mounted) setState(() {});
+                              },
+                            ),
+                          ),
+                        ),
+                        Center(
+                          child: Tooltip(
+                            message: _available(e.key) ? '自动接收' : '请先在这条线路绑定设备',
+                            child: Semantics(
+                              label: '${e.value}自动接收',
+                              child: FerrySwitch(
+                                value: _receives(widget.vm, e.key),
+                                onChanged: !_available(e.key) ? null : (v) => remoteAction(context, () => receive(e.key, v)),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                 ],
-                onChanged: (s) => setState(() {
-                  _section = s;
-                  _lastSection = s;
-                }),
               ),
-            ),
-            const SizedBox(height: 14),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 160),
-              child: KeyedSubtree(
-                key: ValueKey(_section),
-                child: switch (_section) {
-                  _SettingsSection.general => _GeneralSection(vm: vm),
-                  _SettingsSection.receive => _ReceiveSection(vm: vm),
-                  _SettingsSection.network => _NetworkSection(vm: vm),
-                },
-              ),
-            ),
-          ],
-        );
-      },
+            ],
+          ),
+          Text('点击在线设备后，直接发送可跳过本机发送确认。远程自动接收只对当前绑定设备生效。中转、计费网络、接收 PIN 和实时消息仍按各自规则处理。', style: TextStyle(fontSize: 13, height: 1.6, color: p.text2)),
+        ],
+      ),
     );
+  }
+
+  bool _available(String id) => id == 'lan' || id == 'bt' || ferryRemote.state.targets.any((p) => p.line == id);
+}
+
+class _HistoryLimitRow extends StatefulWidget {
+  const _HistoryLimitRow();
+  @override
+  State<_HistoryLimitRow> createState() => _HistoryLimitRowState();
+}
+
+class _HistoryLimitRowState extends State<_HistoryLimitRow> {
+  Future<void> edit(int current) async {
+    var draft = current.toString();
+    final result = await showDialog<int>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, refresh) {
+          final n = int.tryParse(draft);
+          final valid = n != null && n >= 1 && n <= 5000;
+          return AlertDialog(
+            title: const Text('保留多少条接收历史？'),
+            content: TextFormField(
+              initialValue: current.toString(),
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              onChanged: (s) => refresh(() => draft = s.trim()),
+              decoration: InputDecoration(
+                labelText: '保留条数',
+                errorText: valid ? null : '请输入 1 至 5000 的整数',
+                helperText: '保存后立即移除多余的旧记录，保留实际文件。',
+                helperMaxLines: 3,
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+              FilledButton(onPressed: valid ? () => Navigator.pop(ctx, n) : null, child: const Text('保存')),
+            ],
+          );
+        },
+      ),
+    );
+    if (result == null || !mounted) return;
+    await context.redux(receiveHistoryProvider).dispatchAsync(SetHistoryLimitAction(result));
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final count = context.ref.read(persistenceProvider).historyLimit;
+    return FerryLinkGroup('接收历史', [FerrySettingLink(Icons.history_rounded, '保留条数', '超出后清理最早的记录，文件保留', () => edit(count), value: '$count 条')]);
   }
 }
 
@@ -278,24 +505,25 @@ class _ReceiveSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        const _HistoryLimitRow(),
+        if (Platform.isWindows)
+          ListenableBuilder(
+            listenable: ferryRemote,
+            builder: (context, _) => _Group(
+              title: '远程接收',
+              children: [
+                FerrySwitchRow(
+                  label: '每次询问接收目录',
+                  description: '开启后关闭两条远程线路的自动接收，关闭后使用本机接收目录。',
+                  value: ferryRemote.store.askDirectory,
+                  onChanged: ferryRemote.ready ? (v) => remoteAction(context, () async => ferryRemote.setReceive(ask: v)) : null,
+                ),
+              ],
+            ),
+          ),
         _Group(
           title: '确认方式',
           children: _rows([
-            FerrySwitchRow(
-              label: '直接接收（免确认）',
-              description: '局域网收到文件不弹确认框，直接保存',
-              value: vm.settings.quickSave,
-              onChanged: (b) async {
-                final old = vm.settings.quickSave;
-                await ref.notifier(settingsProvider).setQuickSave(b);
-                if (b) {
-                  await ref.notifier(settingsProvider).setQuickSaveFromFavorites(false);
-                }
-                if (!old && b && context.mounted) {
-                  await QuickSaveNotice.open(context);
-                }
-              },
-            ),
             FerrySwitchRow(
               label: '仅常用设备免确认',
               description: '只有收藏的设备发来的文件才直接保存',
@@ -310,13 +538,6 @@ class _ReceiveSection extends StatelessWidget {
                   await QuickSaveFromFavoritesNotice.open(context);
                 }
               },
-            ),
-            // 蓝牙走另一套帧协议，不读上面两个开关 —— 单独一个。
-            FerrySwitchRow(
-              label: '直接接收（蓝牙）',
-              description: '蓝牙收到文件不弹确认框',
-              value: vm.settings.quickSaveBluetooth,
-              onChanged: (b) async => ref.notifier(settingsProvider).setQuickSaveBluetooth(b),
             ),
             FerrySwitchRow(
               label: t.settingsTab.receive.requirePin,
@@ -905,7 +1126,7 @@ class _Dropdown<T> extends StatelessWidget {
           borderRadius: BorderRadius.circular(10),
           dropdownColor: p.card,
           icon: Icon(Icons.expand_more_rounded, size: 18, color: p.text2),
-          style: TextStyle(fontSize: 13, color: p.text),
+          style: TextStyle(fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily, fontSize: 13, color: p.text),
           items: items.map((e) {
             return DropdownMenuItem<T>(
               value: e.$1,

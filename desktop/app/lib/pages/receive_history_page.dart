@@ -42,6 +42,20 @@ enum _EntryOption {
 const _optionsAll = _EntryOption.values;
 final _optionsWithoutOpen = [_EntryOption.info, _EntryOption.delete];
 
+Future<void> openReceiveHistory(BuildContext context) async {
+  if (!Platform.isWindows) {
+    await context.push(() => const ReceiveHistoryPage());
+    return;
+  }
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) => Dialog(
+      clipBehavior: Clip.antiAlias,
+      child: SizedBox(width: 760, height: MediaQuery.sizeOf(ctx).height * 2 / 3, child: const ReceiveHistoryPage()),
+    ),
+  );
+}
+
 class ReceiveHistoryPage extends StatelessWidget {
   const ReceiveHistoryPage({super.key});
 

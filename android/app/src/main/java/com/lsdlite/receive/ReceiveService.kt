@@ -16,11 +16,15 @@ import com.lsdlite.MainActivity
 import com.lsdlite.TransferRuntime
 import com.lsdlite.R
 import com.lsdlite.prefs.SettingsStore
+import com.lsdlite.realtime.PrivateText
+import com.lsdlite.remote.canAccept
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -49,6 +53,7 @@ class ReceiveService : Service() {
                 // 下次打开 App 还在。
                 dismissAsk()
                 dismissClipboard()
+                notifManager?.cancel(REMOTE_ID)
                 notifManager?.cancel(NOTIF_ID)
                 stopSelf()
                 return START_NOT_STICKY
@@ -82,7 +87,35 @@ class ReceiveService : Service() {
     private fun observe() {
         if (observing) return
         observing = true
-        TransferRuntime.acquire(this, application)
+        val runtime = TransferRuntime.acquire(this, application)
+        scope.launch {
+            runtime.state.map { state ->
+                val pending = state.remote.tasks.firstOrNull { task ->
+                    task.phase == "incoming" && !state.remote.canAccept(task, state.remoteLocal)
+                }
+                when {
+                    pending != null -> pending.id to "有新的远程接收请求"
+                    state.remoteLocal.failures.isNotEmpty() ->
+                        state.remoteLocal.failures.keys.first() to "远程文件需要处理"
+                    else -> null
+                }
+            }.distinctUntilChanged().collectLatest { pending ->
+                val manager = notifManager ?: return@collectLatest
+                if (pending == null) {
+                    manager.cancel(REMOTE_ID)
+                } else if (manager.areNotificationsEnabled()) {
+                    val open = PendingIntent.getActivity(this@ReceiveService, REMOTE_ID,
+                        Intent(this@ReceiveService, MainActivity::class.java).setAction(ACTION_REMOTE)
+                            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), pendingFlags())
+                    // 锁屏不显示正文、文件名或邀请信息。接收和选目录均须打开应用确认。
+                    val notice = NotificationCompat.Builder(this@ReceiveService, CHANNEL_ID_ASK)
+                        .setSmallIcon(R.drawable.ic_stat_receive)
+                        .setContentTitle(pending.second).setContentText("打开 Ferry 查看并确认")
+                        .setContentIntent(open).setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_HIGH).build()
+                    runCatching { manager.notify(REMOTE_ID, notice) }
+                }
+            }
+        }
         scope.launch {
             LanHeartbeat.everyMinute {
                 if (ReceiveServer.running.value) LanHeartbeat.serviceTick(applicationContext)
@@ -169,10 +202,13 @@ class ReceiveService : Service() {
     }
 
     private fun postClipboard(clip: ClipboardIncoming) {
-        val preview = clip.text.replace(Regex("\\s+"), " ").trim().take(80)
+        // 必须先检查完整内容，再截取预览，避免恰好跨过截断位置的凭证进入通知历史。
+        val preview = PrivateText.display(clip.text, PrivateText.HIDDEN_PREVIEW)
+            .replace(Regex("\\s+"), " ").trim().take(80)
+        val sender = PrivateText.display(clip.senderAlias, "已连接设备")
         val n = NotificationCompat.Builder(this, CHANNEL_ID_ASK)
             .setSmallIcon(R.drawable.ic_stat_receive)
-            .setContentTitle("来自 ${clip.senderAlias} 的实时消息（${clip.channel}）")
+            .setContentTitle("来自 ${sender} 的实时消息（${clip.channel}）")
             .setContentText(preview)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
@@ -197,7 +233,7 @@ class ReceiveService : Service() {
         )
         val n = NotificationCompat.Builder(this, CHANNEL_ID_ASK)
             .setSmallIcon(R.drawable.ic_stat_receive)
-            .setContentTitle(req.senderAlias + " 想给你发 " + req.fileCount + " 个文件")
+            .setContentTitle(PrivateText.display(req.senderAlias, "已连接设备") + " 想给你发 " + req.fileCount + " 个文件")
             .setContentText(humanSize(req.totalBytes) + " · 点接受开始接收")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
@@ -211,7 +247,7 @@ class ReceiveService : Service() {
     private fun postProgress(p: ReceiveProgress) {
         val n = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_receive)
-            .setContentTitle("正在接收 " + p.fileName)
+            .setContentTitle("正在接收 " + PrivateText.display(p.fileName, "文件"))
             .setContentText(humanSize(p.received) + " / " + humanSize(p.total))
             .setProgress(1000, (p.fraction * 1000).toInt(), p.total <= 0)
             .setOngoing(true)
@@ -250,6 +286,7 @@ class ReceiveService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        notifManager?.cancel(REMOTE_ID)
         ReceiveServer.stop()
         TransferRuntime.release(this)
         super.onDestroy()
@@ -262,6 +299,7 @@ class ReceiveService : Service() {
         const val ACTION_STOP = "com.lsdlite.receive.STOP"
         const val ACTION_ACCEPT = "com.lsdlite.receive.ACCEPT"
         const val ACTION_REJECT = "com.lsdlite.receive.REJECT"
+        internal const val ACTION_REMOTE = "com.lsdlite.receive.REMOTE"
 
         private const val CHANNEL_ID = "receive"
         private const val CHANNEL_ID_ASK = "receive_ask"
@@ -269,6 +307,7 @@ class ReceiveService : Service() {
         private const val ASK_ID = 1002
         private const val CLIP_ID = 1003
         private const val OUTBOX_ID = 1004
+        private const val REMOTE_ID = 1005
 
         fun notifyOutbox(context: Context, visible: Boolean) {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return

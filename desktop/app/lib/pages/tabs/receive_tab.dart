@@ -18,9 +18,9 @@ import 'package:localsend_app/util/native/directories.dart';
 import 'package:localsend_app/util/native/open_file.dart';
 import 'package:localsend_app/util/native/open_folder.dart';
 import 'package:localsend_app/widget/ferry_ui.dart';
+import 'package:localsend_app/widget/remote_transfers.dart';
 import 'package:path/path.dart' as path;
 import 'package:refena_flutter/refena_flutter.dart';
-import 'package:routerino/routerino.dart';
 
 /// 接收页（Ferry v0.7 · Forest Sage）。
 ///
@@ -37,7 +37,7 @@ class ReceiveTab extends StatelessWidget {
 
     return FerryPage(
       title: t.receiveTab.title,
-      subtitle: serverState != null ? '同一局域网内的设备可以直接发文件给这台电脑' : '局域网接收已暂停，只能通过蓝牙接收',
+      subtitle: serverState != null ? '同一局域网内的设备可以直接发文件给这台电脑' : '局域网接收已暂停，蓝牙和远程接收可独立使用',
       children: [
         _IdentityCard(
           alias: serverState?.alias ?? alias,
@@ -308,7 +308,7 @@ class _StrategyCard extends StatelessWidget {
     return FerryHover(
       onTap: onTap,
       builder: (context, hover) => AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
+        duration: FerryThemeFrame.inkDuration(context, 160),
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           color: active ? p.accentSoft : (hover ? Color.alphaBlend(p.fill.withValues(alpha: 0.5), p.card) : p.card),
@@ -384,11 +384,12 @@ class _RecentReceives extends StatelessWidget {
                 style: FerryButtonStyle.ghost,
                 compact: true,
                 trailingChevron: true,
-                onTap: () async => context.push(() => const ReceiveHistoryPage()),
+                onTap: () => openReceiveHistory(context),
               ),
             ),
           ),
           const SizedBox(height: 6),
+          if (Platform.isWindows) const RemoteTransferList(receiving: true),
           if (recent.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 26),

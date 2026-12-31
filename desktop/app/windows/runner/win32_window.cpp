@@ -213,9 +213,11 @@ Win32Window::MessageHandler(HWND hwnd,
       }
       return 0;
 
+    case WM_SETTINGCHANGE:
+    case WM_THEMECHANGED:
     case WM_DWMCOLORIZATIONCOLORCHANGED:
       UpdateTheme(hwnd);
-      return 0;
+      break;
   }
 
   return DefWindowProc(window_handle_, message, wparam, lparam);
@@ -272,17 +274,39 @@ void Win32Window::OnDestroy() {
   // No-op; provided for subclasses.
 }
 
-void Win32Window::UpdateTheme(HWND const window) {
-  DWORD light_mode;
-  DWORD light_mode_size = sizeof(light_mode);
-  LSTATUS result = RegGetValue(HKEY_CURRENT_USER, kGetPreferredBrightnessRegKey,
-                               kGetPreferredBrightnessRegValue,
-                               RRF_RT_REG_DWORD, nullptr, &light_mode,
-                               &light_mode_size);
+void Win32Window::SetCaptionTheme(bool dark) {
+  dark_caption_ = dark;
+  if (window_handle_) UpdateTheme(window_handle_);
+}
 
-  if (result == ERROR_SUCCESS) {
-    BOOL enable_dark_mode = light_mode == 0;
-    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                          &enable_dark_mode, sizeof(enable_dark_mode));
+void Win32Window::UpdateTheme(HWND window) {
+  HIGHCONTRASTW contrast{};
+  contrast.cbSize = sizeof(contrast);
+  const bool system_colors =
+      !SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) ||
+      (contrast.dwFlags & HCF_HIGHCONTRASTON) != 0;
+
+  DWORD light = 1;
+  if (!dark_caption_ && !system_colors) {
+    DWORD size = sizeof(light);
+    RegGetValue(HKEY_CURRENT_USER, kGetPreferredBrightnessRegKey,
+                kGetPreferredBrightnessRegValue, RRF_RT_REG_DWORD, nullptr,
+                &light, &size);
   }
+  const BOOL dark = !system_colors && dark_caption_.value_or(light == 0);
+  DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark,
+                        sizeof(dark));
+
+  // Windows 11 caption and text colors. Older DWM versions ignore unsupported
+  // attributes. Keep the system frame until the app provides its preference.
+  constexpr DWORD kCaptionColor = 35;
+  constexpr DWORD kTextColor = 36;
+  constexpr COLORREF kSystemDefault = 0xffffffff;
+  const bool custom = dark_caption_.has_value() && !system_colors;
+  const COLORREF caption = !custom ? kSystemDefault
+      : (dark ? RGB(17, 23, 21) : RGB(242, 245, 243));
+  const COLORREF text = !custom ? kSystemDefault
+      : (dark ? RGB(237, 244, 240) : RGB(19, 40, 32));
+  DwmSetWindowAttribute(window, kCaptionColor, &caption, sizeof(caption));
+  DwmSetWindowAttribute(window, kTextColor, &text, sizeof(text));
 }

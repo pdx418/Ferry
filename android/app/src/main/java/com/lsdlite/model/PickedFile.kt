@@ -1,6 +1,11 @@
 package com.lsdlite.model
 
 import android.net.Uri
+import kotlinx.serialization.Serializable
+
+/** 文件、实时消息与单独发出的文字使用不同的接收确认策略。 */
+@Serializable
+enum class MessageSource { REALTIME, CLIPBOARD, TYPED }
 
 /**
  * 用户选中、准备发送的一个文件。
@@ -17,8 +22,13 @@ data class PickedFile(
     val fromFolder: String? = null,
     /** 非空表示这是一条纯文字剪贴板（发往对端时直接弹窗，不存成文件）。 */
     val clipboardText: String? = null,
+    val textSource: MessageSource = MessageSource.CLIPBOARD,
 ) {
     /** 展示用：取最后一段，避免长路径把列表撑破。 */
     val displayName: String
-        get() = if (clipboardText != null) "剪贴板内容" else relativeName.substringAfterLast('/')
+        get() = when {
+            clipboardText == null -> relativeName.substringAfterLast('/')
+            textSource == MessageSource.TYPED -> "文字"
+            else -> "剪贴板内容"
+        }
 }

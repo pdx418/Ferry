@@ -29,6 +29,25 @@ bool FlutterWindow::OnCreate() {
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   using Value = flutter::EncodableValue;
+  appearance_ = std::make_unique<flutter::MethodChannel<Value>>(
+      flutter_controller_->engine()->messenger(), "ferry/windowAppearance",
+      &flutter::StandardMethodCodec::GetInstance());
+  appearance_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<Value>& call,
+             std::unique_ptr<flutter::MethodResult<Value>> result) {
+        if (call.method_name() != "setDark") {
+          result->NotImplemented();
+          return;
+        }
+        const auto* dark = std::get_if<bool>(call.arguments());
+        if (!dark) {
+          result->Error("invalid", "Expected a boolean");
+          return;
+        }
+        SetCaptionTheme(*dark);
+        result->Success();
+      });
+
   quick_send_ = std::make_unique<flutter::MethodChannel<Value>>(
       flutter_controller_->engine()->messenger(), "ferry/quick_send",
       &flutter::StandardMethodCodec::GetInstance());
@@ -66,6 +85,8 @@ void FlutterWindow::OnDestroy() {
   if (hotkey_id_) UnregisterHotKey(GetHandle(), hotkey_id_);
   hotkey_id_ = 0;
   hotkey_key_ = 0;
+  if (appearance_) appearance_->SetMethodCallHandler(nullptr);
+  appearance_.reset();
   if (quick_send_) quick_send_->SetMethodCallHandler(nullptr);
   quick_send_.reset();
   if (flutter_controller_) {

@@ -14,7 +14,6 @@ import 'package:localsend_app/util/ui/snackbar.dart';
 import 'package:localsend_app/widget/dialogs/custom_color_dialog.dart';
 import 'package:localsend_isolates/isolate.dart';
 import 'package:localsend_isolates/model/device_info_result.dart';
-import 'package:localsend_isolates/util/sleep.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:routerino/routerino.dart';
 
@@ -76,7 +75,7 @@ class SettingsTabController extends ReduxNotifier<SettingsTabVm> {
       showInContextMenu: false,
       onChangeTheme: (context, theme) async {
         await _settingsService.setTheme(theme);
-        await sleepAsync(500); // workaround: brightness takes some time to be updated
+        await WidgetsBinding.instance.endOfFrame;
         if (context.mounted) {
           await updateSystemOverlayStyle(context);
         }

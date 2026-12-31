@@ -22,6 +22,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -39,7 +40,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.automirrored.outlined.Notes
@@ -53,6 +53,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.LaptopWindows
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.WifiFind
 import androidx.compose.material3.CircularProgressIndicator
@@ -88,6 +89,7 @@ import com.lsdlite.bt.BtTransfer
 import com.lsdlite.model.Device
 import com.lsdlite.model.Favorite
 import com.lsdlite.model.PickedFile
+import com.lsdlite.remote.RemotePeer
 
 /** 设备列表里的一行目标：常用电脑 / 局域网发现的电脑 / 蓝牙配对的电脑。 */
 sealed interface SendTarget {
@@ -102,6 +104,17 @@ sealed interface SendTarget {
         override val key get() = "lan:" + device.key
     }
 
+    data class Remote(val peer: RemotePeer, val connected: Boolean, val lan: Device? = null) : SendTarget {
+        override val key get() = peer.key
+        val online get() = connected || lan != null
+        val route get() = when {
+            lan != null -> "局域网"
+            peer.line.isNotBlank() -> peer.channel
+            connected -> "远程互传"
+            else -> "离线"
+        }
+    }
+
     data class Bt(val name: String, val address: String, val connected: Boolean) : SendTarget {
         override val key get() = "bt:" + address.ifBlank { name }
     }
@@ -111,13 +124,20 @@ sealed interface SendTarget {
 fun buildTargets(state: UiState): List<SendTarget> {
     val out = ArrayList<SendTarget>()
     val claimed = HashSet<String>()
+    val peers = state.remote.targets.map { peer ->
+        val local = if (peer.line.isEmpty()) state.devices.firstOrNull(peer::matches) else null
+        if (local != null) claimed += local.key
+        SendTarget.Remote(peer, state.remote.ready(peer), local)
+    }
     // 1. 蓝牙已连上的那台（能立刻发）
     val link = state.btLink
     if (link.connected) {
         out += SendTarget.Bt(link.peerName.ifBlank { "蓝牙电脑" }, link.peerAddress, connected = true)
     }
     // 2. 在线的常用电脑
-    val favs = state.favorites.map { fav ->
+    val favs = state.favorites.filterNot { fav ->
+        peers.any { it.lan != null && fav.matches(it.lan) }
+    }.map { fav ->
         val dev = state.devices.firstOrNull(fav::matches)
         if (dev != null) claimed += dev.key
         SendTarget.Fav(fav, dev)
@@ -125,6 +145,8 @@ fun buildTargets(state: UiState): List<SendTarget> {
     out += favs.filter { it.online != null }
     // 3. 新发现、还没记住的
     out += state.devices.filter { it.key !in claimed }.map { SendTarget.Lan(it) }
+    out += peers.filter { it.online }
+    out += peers.filterNot { it.online }
     // 4. 离线的常用电脑（点了会先握手再发）
     out += favs.filter { it.online == null }
     // 5. 已配对但没连上的蓝牙电脑
@@ -160,8 +182,10 @@ fun SendTab(
     onCancelBt: () -> Unit,
     onDismissBt: () -> Unit,
     onForgetOffline: () -> Unit,
-    onClipboard: () -> Unit = {},
     onWebShare: () -> Unit = {},
+    remoteTasks: @Composable () -> Unit = {},
+    receipts: @Composable () -> Unit = {},
+    targetName: (SendTarget) -> String = { it.recipient.name },
 ) {
     var showOutbox by remember { mutableStateOf(false) }
     if (showOutbox) {
@@ -187,6 +211,14 @@ fun SendTab(
             .padding(top = 4.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        remoteTasks()
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val waiting = state.outbox.jobs
+            val label = if (waiting.any { it.error.isNotEmpty() }) "待发送 / 重试" else "待发送"
+            PillButton("$label · ${waiting.size}", { showOutbox = true }, style = PillStyle.Neutral)
+            PillButton("接收历史", { showHistory = true }, style = PillStyle.Neutral)
+        }
         PendingCard(
             state = state,
             locked = sending,
@@ -198,13 +230,6 @@ fun SendTab(
             onClear = onClearFiles,
             onShowAll = onShowAll,
         )
-
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val waiting = state.outbox.jobs
-            val label = if (waiting.any { it.error.isNotEmpty() }) "待发送 / 重试" else "待发送"
-            PillButton("$label · ${waiting.size}", { showOutbox = true }, style = PillStyle.Neutral)
-            PillButton("接收历史", { showHistory = true }, style = PillStyle.Neutral)
-        }
 
         // ---- 实时进度（发送时插入到待发区和设备列表之间）----
         AnimatedVisibility(
@@ -253,7 +278,7 @@ fun SendTab(
 
         // ---- 附近电脑 ----
         Column {
-            SectionHeader(title = "附近电脑", count = targets.size.takeIf { it > 0 }) {
+            SectionHeader(title = "我的设备", count = targets.size.takeIf { it > 0 }) {
                 PillButton(
                     "IP",
                     onToggleManualIp,
@@ -279,19 +304,20 @@ fun SendTab(
                     targets.forEach { t ->
                         DeviceCard(
                             target = t,
+                            display = targetName(t),
                             hasFiles = state.files.isNotEmpty(),
                             btEnabled = state.btLink.enabled,
                             btAdapterOn = state.btLink.adapterOn,
                             enabled = !sending && !state.collecting,
                             onClick = { onTarget(t) },
-                            onLongClick = { onLongPressTarget(t) },
+                            onLongClick = if (t is SendTarget.Remote) null else ({ onLongPressTarget(t) }),
                         )
                     }
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "长按电脑可记为常用或改名",
+                        "长按局域网设备可记为常用或改名",
                         color = Ferry.colors.text3,
                         fontSize = 11.5.sp,
                         modifier = Modifier.weight(1f),
@@ -311,6 +337,7 @@ fun SendTab(
                 }
             }
         }
+        receipts()
     }
 }
 
@@ -336,7 +363,7 @@ private fun PendingCard(
             Text("选择要发送的内容", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(3.dp))
             Text(
-                if (state.collecting) "正在读取文件夹…" else "选好后，点下方的电脑或网页链接分享即可发送",
+                if (state.collecting) "正在读取文件夹…" else "选好内容，再选设备或创建分享链接",
                 color = c.text3,
                 fontSize = 12.5.sp,
             )
@@ -490,8 +517,8 @@ fun AddMenu(
         listOf(
             Triple("选文件", Icons.AutoMirrored.Outlined.NoteAdd, onPickFiles),
             Triple("文件夹", Icons.Outlined.CreateNewFolder, onPickFolder),
-            Triple("发文本 (.md)", Icons.AutoMirrored.Outlined.Notes, onSendText),
-            Triple("实时", Icons.Outlined.ContentPaste, onClipboard),
+            Triple("发文本", Icons.AutoMirrored.Outlined.Notes, onSendText),
+            Triple("剪贴板", Icons.Outlined.ContentPaste, onClipboard),
         ).forEach { (label, icon, action) ->
             DropdownMenuItem(
                 text = { Text(label, color = c.text, fontSize = 14.sp) },
@@ -513,21 +540,22 @@ private fun ActionTile(
 ) {
     val c = Ferry.colors
     val bg = if (primary) c.accent else c.bg
-    val fg = if (primary) Color.White else c.text
+    val fg = if (!primary) c.text else c.onAccent
     Row(
         modifier = modifier
-            .height(58.dp)
+            .heightIn(min = 58.dp)
             .clip(RoundedCornerShape(15.dp))
             .background(bg)
             .then(if (primary) Modifier else Modifier.border(1.dp, c.border, RoundedCornerShape(15.dp)))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 7.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, null, tint = if (primary) Color.White else c.accent, modifier = Modifier.size(21.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(label, color = fg, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Icon(icon, null, tint = if (primary) fg else c.accent, modifier = Modifier.size(21.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(label, color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
     }
 }
 
@@ -791,35 +819,42 @@ private fun EmptyDevices(scanning: Boolean) {
 @Composable
 private fun DeviceCard(
     target: SendTarget,
+    display: String,
     hasFiles: Boolean,
     btEnabled: Boolean,
     btAdapterOn: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
 ) {
     val c = Ferry.colors
-    val name: String
+    val name = display
     val sub: String
     val isBt: Boolean
     val live: Boolean
     var star = false
     when (target) {
+        is SendTarget.Remote -> {
+            sub = when {
+                target.lan != null -> "本地优先"
+                target.connected -> "已绑定 · 在线"
+                else -> "已绑定 · 离线"
+            }
+            isBt = false
+            live = target.online
+        }
         is SendTarget.Fav -> {
-            name = target.fav.label
             sub = shortAddr(target.fav.ip, target.fav.port)
             isBt = false
             live = target.online != null
             star = true
         }
         is SendTarget.Lan -> {
-            name = target.device.alias
             sub = shortAddr(target.device.ip, target.device.port)
             isBt = false
             live = true
         }
         is SendTarget.Bt -> {
-            name = target.name
             sub = when {
                 target.connected -> "已连接 · 免 Wi-Fi"
                 !btAdapterOn -> "系统蓝牙未开启"
@@ -831,6 +866,7 @@ private fun DeviceCard(
         }
     }
     val action = when {
+        target is SendTarget.Remote && !target.online && hasFiles -> "待发送"
         target is SendTarget.Bt && !target.connected -> if (btEnabled && btAdapterOn) "等待" else "开启"
         hasFiles -> "发送"
         else -> "选文件"
@@ -858,7 +894,7 @@ private fun DeviceCard(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconTile(
-            if (isBt) Icons.Outlined.Bluetooth else Icons.Outlined.LaptopWindows,
+            if (isBt) Icons.Outlined.Bluetooth else if (target is SendTarget.Remote) Icons.Outlined.Public else Icons.Outlined.LaptopWindows,
             tint = iconTint,
             bg = iconBg,
             size = 44.dp,
@@ -882,18 +918,19 @@ private fun DeviceCard(
                 }
             }
             Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(verticalArrangement = Arrangement.spacedBy(3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 when {
+                    target is SendTarget.Remote -> Tag(target.route, if (live) c.onAccentSoft else c.text2,
+                        if (live) c.accentSoft else c.fill)
                     isBt -> Tag("蓝牙配对", fg = if (live) c.bt else c.text3, bg = if (live) c.btSoft else c.fill)
-                    live -> Tag("Wi-Fi 极速", fg = c.wifi, bg = c.wifiSoft)
+                    live -> Tag("局域网", fg = c.wifi, bg = c.wifiSoft)
                     else -> Tag("离线", fg = c.text3, bg = c.fill)
                 }
-                Spacer(Modifier.width(6.dp))
                 Text(
                     sub,
                     color = c.text3,
                     fontSize = 11.5.sp,
-                    fontFamily = if (isBt) FontFamily.Default else FontFamily.Monospace,
+                    fontFamily = if (isBt || target is SendTarget.Remote) FontFamily.Default else FontFamily.Monospace,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -917,7 +954,7 @@ private fun DeviceCard(
         ) {
             val fg = when {
                 !enabled -> c.text3
-                strong -> Color.White
+                strong -> c.onAccent
                 else -> c.onAccentSoft
             }
             Text(action, color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)

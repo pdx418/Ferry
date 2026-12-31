@@ -16,27 +16,25 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import com.lsdlite.ui.ferryChoice
+import com.lsdlite.ui.ferrySlide
+import com.lsdlite.ui.ferryReducedMotion
+import com.lsdlite.ui.ferryInk
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -87,12 +85,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
@@ -123,10 +123,34 @@ import com.lsdlite.bt.BtIncomingDialog
 import com.lsdlite.bt.BtTransfer
 import com.lsdlite.bt.BtTransferDialog
 import com.lsdlite.model.Favorite
+import com.lsdlite.model.PickedFile
+import com.lsdlite.model.MessageSource
+import com.lsdlite.model.StagedFile
+import com.lsdlite.staging.StagingStore
 import com.lsdlite.receive.IncomingRequest
 import com.lsdlite.receive.ReceiveProgress
 import com.lsdlite.ui.AllPendingSheet
 import com.lsdlite.ui.ChannelTab
+import com.lsdlite.ui.RemotePage
+import com.lsdlite.ui.RemoteConfirm
+import com.lsdlite.ui.RealtimeDraftImage
+import com.lsdlite.ui.RemotePanel
+import com.lsdlite.ui.RemoteTasks
+import com.lsdlite.ui.RemoteAction
+import com.lsdlite.ui.RemoteSendDialog
+import com.lsdlite.ui.FileSendRequest
+import com.lsdlite.ui.label
+import com.lsdlite.ui.available
+import com.lsdlite.ui.recipient
+import com.lsdlite.ui.line
+import com.lsdlite.ui.RemoteReceivePrompt
+import com.lsdlite.ui.RecentReceipts
+import com.lsdlite.ui.StagedDestination
+import com.lsdlite.ui.ReceiveHistorySheet
+import com.lsdlite.ui.networkLabel
+import com.lsdlite.ui.readDraftImageMeta
+import com.lsdlite.remote.canAccept
+import com.lsdlite.realtime.PrivateText
 import com.lsdlite.ui.CircleIconButton
 import com.lsdlite.ui.ClipboardReceiveSheet
 import com.lsdlite.ui.ClipboardSendSheet
@@ -233,6 +257,13 @@ class MainActivity : ComponentActivity() {
 
     private fun handleSharedIntent(intent: Intent?) {
         intent ?: return
+        if (intent.action == com.lsdlite.receive.ReceiveService.ACTION_REMOTE) {
+            if (!intent.getBooleanExtra(KEY_SHARED_HANDLED, false)) {
+                intent.putExtra(KEY_SHARED_HANDLED, true)
+                sharedTab = HomeTab.Send
+            }
+            return
+        }
         if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
         if (intent.getBooleanExtra(KEY_SHARED_HANDLED, false)) return
         val uris = linkedSetOf<Uri>()
@@ -246,11 +277,15 @@ class MainActivity : ComponentActivity() {
         if (uris.isEmpty() && clip != null) {
             for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris.add(it) }
         }
+        // 外部分享必须携带可授权的 content URI，不替外部应用读取 Ferry 自己的私有文件。
+        uris.removeAll { it.scheme != "content" || it.authority == packageName + ".fileprovider" ||
+            it.authority == packageName + ".qqdrag" }
         val text = sharedText(intent)
         if (uris.isEmpty() && text.isBlank()) return
         intent.putExtra(KEY_SHARED_HANDLED, true)
         sharedTab = if (uris.isNotEmpty()) {
             lease.model.addToStaging(uris.toList())
+            if (text.isNotBlank()) lease.model.realtimeDraft.appendShared(text)
             HomeTab.Relay
         } else {
             lease.model.realtimeDraft.appendShared(text)
@@ -286,6 +321,105 @@ enum class HomeTab(val label: String, val icon: ImageVector) {
 }
 
 @Composable
+internal fun FerryHomeScaffold(
+    state: UiState,
+    dark: Boolean,
+    currentTab: HomeTab,
+    remotePage: RemotePage?,
+    snackbar: SnackbarHostState,
+    onToggleReceive: () -> Unit,
+    onToggleDark: () -> Unit,
+    onSettings: () -> Unit,
+    onSelect: (HomeTab) -> Unit,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val c = Ferry.colors
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val navBottomPx = WindowInsets.navigationBars.getBottom(density)
+    val toastExtraBottom = with(density) {
+        (imeBottomPx - navBottomPx - 64.dp.roundToPx()).coerceAtLeast(0).toDp()
+    } + if (currentTab == HomeTab.Realtime) 108.dp else 14.dp
+    Scaffold(
+        containerColor = c.bg,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, bottom = toastExtraBottom),
+                contentAlignment = Alignment.Center,
+            ) {
+                SnackbarHost(snackbar) { data ->
+                    FerryCapsuleToast(text = data.visuals.message)
+                }
+            }
+        },
+        topBar = {
+            TopBar(
+                state = state,
+                dark = dark,
+                onToggleReceive = onToggleReceive,
+                onToggleDark = onToggleDark,
+                onSettings = onSettings,
+            )
+        },
+        bottomBar = {
+            BottomNav(
+                current = when (remotePage) {
+                    null -> currentTab
+                    RemotePage.SHARE, RemotePage.TASKS -> HomeTab.Send
+                    else -> HomeTab.Channel
+                },
+                realtimeBadge = state.realtimeUnread,
+                relayBadge = state.staged.size,
+                onSelect = onSelect,
+            )
+        },
+    ) { padding ->
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .consumeWindowInsets(padding),
+        ) {
+            content()
+        }
+    }
+}
+
+private class TabEntry(var tab: HomeTab) {
+    var slide = Animatable(0f)
+}
+
+/** Keep only the new page. A second tap during entry inherits the current
+ * offset and clock instead of restarting, stacking or delaying page changes. */
+@Composable
+internal fun FerryTabContent(currentTab: HomeTab, content: @Composable (HomeTab) -> Unit) {
+    val entry = remember { TabEntry(currentTab) }
+    val reduced = ferryReducedMotion()
+    val slide = remember(currentTab, reduced) {
+        when {
+            reduced -> Animatable(0f)
+            entry.tab == currentTab || entry.slide.value != 0f -> entry.slide
+            else -> Animatable(if (currentTab.ordinal > entry.tab.ordinal) 1f / 12 else -1f / 12)
+        }
+    }
+    SideEffect {
+        entry.tab = currentTab
+        entry.slide = slide
+    }
+    LaunchedEffect(slide) {
+        if (slide.value != 0f) slide.animateTo(0f, tween(220))
+    }
+    Box(Modifier.fillMaxSize().clipToBounds()) {
+        Box(Modifier.fillMaxSize().graphicsLayer { translationX = size.width * slide.value }) {
+            key(currentTab) { content(currentTab) }
+        }
+    }
+}
+
+@Composable
 private fun AppScreen(
     dark: Boolean,
     onToggleDark: () -> Unit,
@@ -302,10 +436,22 @@ private fun AppScreen(
 
     var currentTab by rememberSaveable { mutableStateOf(HomeTab.Send) }
     var showSettings by remember { mutableStateOf(false) }
+    var manageQueue by remember { mutableStateOf(false) }
     var showSendText by remember { mutableStateOf(false) }
     var showAllPending by remember { mutableStateOf(false) }
     var showWebShare by remember { mutableStateOf(false) }
+    var pendingLocalShare by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
+    var stagedSelection by remember { mutableStateOf<StagedFile?>(null) }
+    val sendPrefs = remember(context) { com.lsdlite.prefs.SettingsStore(context) }
+    var fileRequest by remember { mutableStateOf<FileSendRequest?>(null) }
+    var renameRoute by remember { mutableStateOf<SendTarget?>(null) }
+    var renameVersion by remember { mutableIntStateOf(0) }
+    var remoteStack by remember { mutableStateOf<List<RemotePage>>(emptyList()) }
+    val remotePage = remoteStack.lastOrNull()
     var pendingClipboardText by remember { mutableStateOf<String?>(null) }
+    var pendingSource by remember { mutableStateOf(MessageSource.CLIPBOARD) }
+    var replaceImage by remember { mutableStateOf<RealtimeDraftImage?>(null) }
     var manualIpOpen by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
 
@@ -313,27 +459,100 @@ private fun AppScreen(
         vm.maybeAutoStartReceiving()
     }
 
+    var explainBefore by remember { mutableStateOf<RemotePage?>(null) }
+    fun openRemote(page: RemotePage) {
+        if (!sendPrefs.explainedRemote && page != RemotePage.TASKS && page != RemotePage.SHARE) {
+            explainBefore = page
+            return
+        }
+        vm.remote.clearError()
+        if (remoteStack.lastOrNull() != page) remoteStack = remoteStack + page
+    }
+    fun closeRemote() {
+        if (remoteStack.isNotEmpty()) remoteStack = remoteStack.dropLast(1)
+        vm.remote.clearError()
+    }
+    explainBefore?.let { requested ->
+        com.lsdlite.ui.RemoteFirstUse({ explainBefore = null }) {
+            sendPrefs.explainedRemote = true
+            explainBefore = null
+            openRemote(requested)
+        }
+    }
     fun openClipboardSender() {
-        currentTab = HomeTab.Realtime
+        runCatching {
+            val item = context.getSystemService(ClipboardManager::class.java)?.primaryClip
+                ?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+            val uri = item?.uri
+            when {
+                uri != null && context.contentResolver.getType(uri)?.startsWith("image/") == true -> scope.launch {
+                    val image = withContext(Dispatchers.IO) { readDraftImageMeta(context, uri) }
+                        .copy(source = MessageSource.CLIPBOARD)
+                    if (vm.realtimeDraft.image != null) replaceImage = image
+                    else {
+                        vm.realtimeDraft.image = image
+                        currentTab = HomeTab.Realtime
+                    }
+                }
+                !item?.text.isNullOrBlank() -> {
+                    if (PrivateText.detected(item?.text.toString())) {
+                        vm.showMessage(PrivateText.CLIP_HINT)
+                        return
+                    }
+                    pendingSource = MessageSource.CLIPBOARD
+                    pendingClipboardText = item?.text.toString()
+                }
+                else -> vm.showMessage("剪贴板里没有可用的文字或图片")
+            }
+        }.onFailure { vm.showMessage("暂时无法读取剪贴板") }
+    }
+
+    fun dispatchPaired(
+        target: SendTarget.Remote, text: String, image: RealtimeDraftImage?, source: MessageSource,
+        saved: () -> Unit = {},
+    ) {
+        val peer = vm.remote.state.value.find(target.key)
+        if (peer == null || (target.lan != null && !peer.matches(target.lan))) {
+            vm.showMessage("原设备绑定已变化，请重新选择")
+            return
+        }
+        if (vm.state.value.busy) {
+            vm.showMessage("正在处理其他发送，请稍后重试")
+            return
+        }
+        if (target.lan != null) {
+            vm.withPairedRoute(peer, target.lan) { lan ->
+                when {
+                    lan == null -> dispatchPaired(target.copy(lan = null), text, image, source, saved)
+                    image == null -> { vm.sendClipboardToDevice(text, lan); saved() }
+                    else -> { vm.sendRealtimeImageToDevice(image.uri, image.name, text, lan); saved() }
+                }
+            }
+        } else {
+            val picked = image?.let { PickedFile(it.uri, it.size, it.name) }
+            vm.sendRemote(peer, listOfNotNull(picked), text, image != null, source = source, saved = saved)
+        }
     }
 
     fun dispatchClipboard(text: String, target: SendTarget) {
         when (target) {
+            is SendTarget.Remote -> dispatchPaired(target, text, null, MessageSource.REALTIME)
             is SendTarget.Lan -> vm.sendClipboardToDevice(text, target.device)
             is SendTarget.Fav ->
                 if (target.online != null) vm.sendClipboardToDevice(text, target.online)
                 else vm.sendClipboardToFavorite(text, target.fav)
-            is SendTarget.Bt -> vm.sendClipboardToBluetooth(text)
+            is SendTarget.Bt -> vm.sendClipboardToBluetooth(text, target.key)
         }
     }
 
     fun dispatchRealtimeImage(uri: Uri, name: String, caption: String, target: SendTarget) {
         when (target) {
+            is SendTarget.Remote -> dispatchPaired(target, caption, RealtimeDraftImage(uri, name, -1), MessageSource.REALTIME)
             is SendTarget.Lan -> vm.sendRealtimeImageToDevice(uri, name, caption, target.device)
             is SendTarget.Fav ->
                 if (target.online != null) vm.sendRealtimeImageToDevice(uri, name, caption, target.online)
                 else vm.showMessage("请先等待 ${target.fav.label} 上线再发送图片")
-            is SendTarget.Bt -> vm.sendRealtimeImageToBluetooth(uri, name, caption, target.name)
+            is SendTarget.Bt -> vm.sendRealtimeImageToBluetooth(uri, name, caption, target.name, target.key)
         }
     }
     // 正在重命名哪一台（null = 没打开改名框）
@@ -343,21 +562,64 @@ private fun AppScreen(
     // 点过「返回」、还没到第二次的时间点（毫秒）。0 表示当前不在待退出状态。
     var exitArmedAt by remember { mutableLongStateOf(0L) }
 
-    fun dispatch(target: SendTarget) {
-        when (target) {
-            is SendTarget.Lan -> vm.send(target.device)
-            is SendTarget.Fav ->
-                if (target.online != null) vm.send(target.online)
-                else vm.sendFilesToFavorite(vm.state.value.files, target.fav)
-            is SendTarget.Bt -> vm.sendViaBluetooth()
+    fun submitFile(request: FileSendRequest, queue: Boolean) {
+        fileRequest = null
+        val snapshot = request.files
+        val current = vm.state.value
+        val staged = request.staged
+        if (current.busy || snapshot.isEmpty()) return
+        if ((staged == null && current.files != snapshot) || (staged != null && staged !in current.staged)) {
+            vm.showMessage("选中的内容已改变，请重新选择")
+            return
+        }
+        // 选文件或确认期间可能断开、换机、解绑。不能把原来的确认应用到新目标。
+        val target = buildTargets(current).firstOrNull {
+            it.key == request.target.key && it.recipient.key == request.target.recipient.key && it.line == request.target.line
+        }
+        if (target == null || (!queue && !target.available)) {
+            vm.showMessage("设备或线路已改变，请重新选择")
+            return
+        }
+        val saved = {
+            if (staged == null && vm.state.value.files == snapshot) vm.clearFiles()
+        }
+        when {
+            queue -> vm.enqueue(target.recipient, snapshot, "", false, saved)
+            target is SendTarget.Remote -> {
+                if (target.lan != null) vm.sendPairedLocal(target.peer, target.lan, snapshot, saved)
+                else vm.sendRemote(target.peer, snapshot, saved = saved)
+            }
+            target is SendTarget.Bt -> if (staged != null) vm.sendStagedByBluetooth(staged, target.key)
+                else vm.sendViaBluetooth(target.key)
+            else -> {
+                val device = if (target is SendTarget.Lan) target.device else (target as SendTarget.Fav).online ?: return
+                if (staged != null) vm.sendStaged(listOf(staged), device) else vm.send(device)
+            }
         }
     }
 
+    fun dispatch(target: SendTarget, staged: StagedFile? = null) {
+        val files = if (staged != null) StagingStore.toPickedFiles(listOf(staged)) else vm.state.value.files.toList()
+        val request = FileSendRequest(target, files, staged)
+        if (target.available && sendPrefs.directSend(target.line)) submitFile(request, false)
+        else fileRequest = request
+    }
+
+    val importShared = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            vm.addToStaging(uris)
+            currentTab = HomeTab.Relay
+        }
+    }
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         val target = pendingTarget
+        val share = pendingLocalShare
+        pendingLocalShare = false
         pendingTarget = null
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        vm.addFiles(uris, onAdded = target?.let { t -> { dispatch(t) } })
+        vm.addFiles(uris) {
+            if (share) showWebShare = true else if (target != null) dispatch(target)
+        }
     }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         vm.addFolder(uri)
@@ -445,8 +707,13 @@ private fun AppScreen(
     }
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            vm.onAppResumed()
-            vm.watchForegroundLan()
+            vm.remote.visible(lifecycleOwner, true)
+            try {
+                vm.onAppResumed()
+                vm.watchForegroundLan()
+            } finally {
+                vm.remote.visible(lifecycleOwner, false)
+            }
         }
     }
 
@@ -485,9 +752,10 @@ private fun AppScreen(
 
     fun onLongPressTarget(target: SendTarget) {
         when (target) {
+            is SendTarget.Remote -> Unit
             is SendTarget.Fav -> renaming = target.fav
             is SendTarget.Lan -> vm.rememberFavorite(target.device)
-            is SendTarget.Bt -> currentTab = HomeTab.Channel
+            is SendTarget.Bt -> renameRoute = target
         }
     }
 
@@ -514,6 +782,7 @@ private fun AppScreen(
 
     LaunchedEffect(sharedTab) {
         if (sharedTab != null) {
+            remoteStack = emptyList()
             currentTab = sharedTab
             onShareShown()
         }
@@ -535,8 +804,9 @@ private fun AppScreen(
     }
     val btReceiveDialog = state.btTransfer?.takeIf { it.direction == BtTransfer.Direction.RECEIVE }
     val dialogOpen = pinRequest != null || state.incoming != null || state.receive != null || btReceiveDialog != null ||
-        state.btIncoming != null || pendingClipboardText != null ||
-        showSettings || showSendText || showAllPending || showWebShare || renaming != null
+        state.btIncoming != null || pendingClipboardText != null || manageQueue || replaceImage != null ||
+        showSettings || showSendText || showAllPending || showWebShare || renaming != null ||
+        remotePage != null || explainBefore != null || fileRequest != null || renameRoute != null || showHistory || stagedSelection != null
     BackHandler(enabled = !dialogOpen) {
         if (currentTab != HomeTab.Send) {
             currentTab = HomeTab.Send
@@ -552,66 +822,27 @@ private fun AppScreen(
         }
     }
 
-    val c = Ferry.colors
-    val density = LocalDensity.current
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
-    val navBottomPx = WindowInsets.navigationBars.getBottom(density)
-    val toastExtraBottom = with(density) {
-        (imeBottomPx - navBottomPx - 64.dp.roundToPx()).coerceAtLeast(0).toDp()
-    } + if (currentTab == HomeTab.Realtime) 108.dp else 14.dp
-    Scaffold(
-        containerColor = c.bg,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 20.dp, bottom = toastExtraBottom),
-                contentAlignment = Alignment.Center,
-            ) {
-                SnackbarHost(snackbar) { data ->
-                    FerryCapsuleToast(text = data.visuals.message)
-                }
+    FerryHomeScaffold(
+        state = state,
+        dark = dark,
+        currentTab = currentTab,
+        remotePage = remotePage,
+        snackbar = snackbar,
+        onToggleReceive = { setReceiving(!state.receiving) },
+        onToggleDark = onToggleDark,
+        onSettings = { showSettings = true },
+        onSelect = { remoteStack = emptyList(); currentTab = it },
+    ) {
+        if (remotePage != null) {
+            RemotePanel(state, vm, remotePage, ::openRemote, ::closeRemote,
+                nameOf = remember(renameVersion) { { peer -> SendTarget.Remote(peer, peer.online).label(sendPrefs) } },
+                rename = { peer -> renameRoute = SendTarget.Remote(peer, peer.online) }) {
+                if (state.files.none { it.clipboardText == null }) {
+                    pendingLocalShare = true
+                    pickFiles.launch(arrayOf("*/*"))
+                } else showWebShare = true
             }
-        },
-        topBar = {
-            TopBar(
-                state = state,
-                dark = dark,
-                onToggleReceive = { setReceiving(!state.receiving) },
-                onToggleDark = onToggleDark,
-                onSettings = { showSettings = true },
-            )
-        },
-        bottomBar = {
-            BottomNav(
-                current = currentTab,
-                realtimeBadge = state.realtimeUnread,
-                relayBadge = state.staged.size,
-                onSelect = { currentTab = it },
-            )
-        },
-    ) { padding ->
-        Box(
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .consumeWindowInsets(padding),
-        ) {
-        AnimatedContent(
-            targetState = currentTab,
-            transitionSpec = {
-                // 按 Tab 序号判断方向：往右切（序号变大）新页从右边轻推入，
-                // 往左切则反过来。位移很小（1/12、1/16），只作方向提示。
-                val forward = targetState.ordinal > initialState.ordinal
-                (slideInHorizontally(tween(220)) { if (forward) it / 12 else -it / 12 } +
-                    fadeIn(tween(200))) togetherWith
-                    (slideOutHorizontally(tween(160)) { if (forward) -it / 16 else it / 16 } +
-                        fadeOut(tween(140)))
-            },
-            modifier = Modifier.fillMaxSize(),
-            label = "tabContent",
-        ) { tab ->
+        } else FerryTabContent(currentTab) { tab ->
             when (tab) {
                 HomeTab.Send -> SendTab(
                     state = state,
@@ -632,14 +863,10 @@ private fun AppScreen(
                     onCancelBt = { vm.cancelBtTransfer() },
                     onDismissBt = { vm.clearBtTransfer() },
                     onForgetOffline = { vm.forgetOfflineFavorites() },
-                    onClipboard = { openClipboardSender() },
-                    onWebShare = {
-                        if (state.files.isEmpty()) {
-                            showCapsuleToast("请先选择要分享的文件")
-                        } else {
-                            showWebShare = true
-                        }
-                    },
+                    onWebShare = { openRemote(RemotePage.SHARE) },
+                    remoteTasks = { RemoteTasks(state, vm.remote, ::openRemote, compact = true) },
+                    receipts = { RecentReceipts(state, vm.remote, ::openRemote) { showHistory = true } },
+                    targetName = remember(renameVersion) { { target -> target.label(sendPrefs) } },
                 )
                 HomeTab.Realtime -> RealtimeTab(
                     state = state,
@@ -647,11 +874,16 @@ private fun AppScreen(
                     visible = currentTab == HomeTab.Realtime && !dialogOpen,
                     onSendText = { txt, target -> dispatchClipboard(txt, target) },
                     onSendImage = { uri, name, caption, target -> dispatchRealtimeImage(uri, name, caption, target) },
+                    onRemoteMessage = { target, body, image, saved ->
+                        dispatchPaired(target, body, image, image?.source ?: MessageSource.REALTIME, saved)
+                    },
+                    onRemoteTasks = { openRemote(RemotePage.TASKS) },
                     onResend = { msg, target ->
                         when (target) {
+                            is SendTarget.Remote -> vm.resendRemote(target.peer, msg, target.lan)
                             is SendTarget.Lan -> vm.resendRealtimeMessage(msg, target.device, null)
                             is SendTarget.Fav -> vm.resendRealtimeMessage(msg, target.online, null)
-                            is SendTarget.Bt -> vm.resendRealtimeMessage(msg, null, target.name)
+                            is SendTarget.Bt -> vm.resendRealtimeMessage(msg, null, target.name, target.key)
                         }
                     },
                     onCopy = { vm.copyRealtimeMessage(it) },
@@ -678,6 +910,7 @@ private fun AppScreen(
                         vm.stageToQueue()
                         currentTab = HomeTab.Send
                     },
+                    onSendOne = { stagedSelection = it },
                 )
                 HomeTab.Channel -> ChannelTab(
                     state = state,
@@ -685,11 +918,12 @@ private fun AppScreen(
                     onToggleBt = { toggleBluetooth(it) },
                     onDisconnectBt = { vm.disconnectBluetooth() },
                     onRefreshBt = { vm.refreshBluetooth() },
+                    onHistory = { showHistory = true },
                 )
             }
         }
         val toastMsg = state.realtimeToast
-        if (currentTab != HomeTab.Realtime && toastMsg != null) {
+        if (currentTab != HomeTab.Realtime && remotePage == null && toastMsg != null) {
             RealtimeIncomingToast(
                 msg = toastMsg,
                 onCopy = {
@@ -704,17 +938,45 @@ private fun AppScreen(
                 modifier = Modifier.align(Alignment.TopCenter),
             )
         }
-        }
     }
 
     // ---- 网页链接分享（面对面临时热点 + 双二维码 / 电脑直连）----
-    if (showWebShare && state.files.isNotEmpty()) {
+    if (showWebShare && state.files.any { it.clipboardText == null }) {
         WebShareScreen(
-            files = state.files,
+            files = state.files.filter { it.clipboardText == null },
             onToast = { showCapsuleToast(it) },
             onClose = { showWebShare = false },
         )
     }
+    if (showHistory) ReceiveHistorySheet { showHistory = false }
+    stagedSelection?.let { staged ->
+        StagedDestination(staged, state, { stagedSelection = null }) { target ->
+            stagedSelection = null
+            if (staged !in vm.state.value.staged) {
+                vm.showMessage("暂存副本已移除，请重新选择")
+            } else {
+                currentTab = HomeTab.Send
+                dispatch(target, staged)
+            }
+        }
+    }
+    fileRequest?.let { request ->
+        RemoteSendDialog(request.target, request.target.label(sendPrefs), request.files,
+            state.busy, { fileRequest = null }) { queue -> submitFile(request, queue) }
+    }
+    renameRoute?.let { target ->
+        RenameFavoriteDialog(
+            initial = target.label(sendPrefs), address = target.recipient.channel,
+            isCustom = sendPrefs.peerLabel(target.key).isNotEmpty(), heading = "修改线路名称",
+            onDismiss = { renameRoute = null },
+            onConfirm = { name ->
+                sendPrefs.renamePeer(target.key, name)
+                renameVersion++
+                renameRoute = null
+            }, onForget = null,
+        )
+    }
+    RemoteReceivePrompt(state, vm.remote, allow = !dialogOpen)
 
     // 当前发送请求需要接收端的 PIN。
     pinRequest?.let { prompt ->
@@ -770,8 +1032,17 @@ private fun AppScreen(
         )
     }
 
+    if (manageQueue) com.lsdlite.ui.OutgoingSheet(vm, state, emptyList(),
+        onSaved = { manageQueue = false }, onDismiss = { manageQueue = false })
     if (showSettings) {
         SettingsSheet(
+            onRemote = { showSettings = false; openRemote(RemotePage.HOME) },
+            onPair = { showSettings = false; openRemote(RemotePage.MANAGE) },
+            onAskFolder = vm.remote::setAskFolder,
+            onTraffic = { showSettings = false; openRemote(RemotePage.TRAFFIC) },
+            onQueue = { showSettings = false; manageQueue = true },
+            onTheme = onToggleDark,
+            onRemoteReceive = { line, value -> vm.remote.setAccept(value, line) },
             state = state,
             onMigrate = migrate,
             onDismiss = { showSettings = false },
@@ -802,6 +1073,7 @@ private fun AppScreen(
     if (showSendText) {
         SendTextSheet(
             onDismiss = { showSendText = false },
+            onDirect = { pendingSource = MessageSource.TYPED; pendingClipboardText = it; showSendText = false },
             onAdd = {
                 vm.addText(it)
                 showSendText = false
@@ -828,19 +1100,33 @@ private fun AppScreen(
         )
     }
 
-    // ---- 发送纯文字剪贴板 ----
+    replaceImage?.let { image ->
+        RemoteConfirm("替换实时草稿中的图片？", "将使用剪贴板图片，已输入的文字会保留。", "替换图片",
+            { replaceImage = null }) {
+            vm.realtimeDraft.image = image
+            currentTab = HomeTab.Realtime
+        }
+    }
+
+    // ---- 发送输入的文字或纯文字剪贴板 ----
     pendingClipboardText?.let { clipText ->
+        val source = pendingSource
         ClipboardSendSheet(
             text = clipText,
             targets = buildTargets(state),
+            typed = source == MessageSource.TYPED,
             onDismiss = { pendingClipboardText = null },
             onSendNow = { target ->
-                pendingClipboardText = null
-                dispatchClipboard(clipText, target)
+                if (target is SendTarget.Remote) dispatchPaired(target, clipText, null, source) {
+                    if (pendingClipboardText == clipText && pendingSource == source) pendingClipboardText = null
+                } else {
+                    pendingClipboardText = null
+                    dispatchClipboard(clipText, target)
+                }
             },
             onAddToQueue = {
                 pendingClipboardText = null
-                vm.addClipboardToQueue(clipText)
+                vm.addClipboardToQueue(clipText, source)
             },
         )
     }
@@ -936,7 +1222,7 @@ internal fun TopBar(
                     )
                 }
                 Text(
-                    state.localIp.ifBlank { "未连接网络" },
+                    state.networkLabel,
                     color = c.text3,
                     fontSize = 11.5.sp,
                     fontFamily = FontFamily.Monospace,
@@ -1037,7 +1323,7 @@ internal fun BottomNav(
                 .padding(horizontal = 8.dp),
         ) {
             val tabWidth = maxWidth / HomeTab.entries.size
-            val capsuleW = 56.dp
+            val capsuleW = minOf(56.dp, tabWidth)
             val capsuleH = 30.dp
             val gap = 3.dp
             val labelH = 16.dp
@@ -1048,8 +1334,9 @@ internal fun BottomNav(
             // 与胶囊 y 一致，浅色 / 深色同一套布局下位置完全相同。
             val capsuleTop = (64.dp - capsuleH - gap - labelH) / 2f
 
-            val targetX = tabWidth * current.ordinal + (tabWidth - capsuleW) / 2f
-            val slideX by animateDpAsState(
+            val inset = (tabWidth - capsuleW) / 2f
+            val targetX = tabWidth * current.ordinal + inset
+            val slideX by ferrySlide(
                 targetValue = targetX,
                 animationSpec = spring(
                     dampingRatio = 0.72f,
@@ -1061,7 +1348,7 @@ internal fun BottomNav(
             // 滑动胶囊：背景层，画在所有 Tab 的图标下面。
             Box(
                 Modifier
-                    .offset(x = slideX, y = capsuleTop)
+                    .offset(x = slideX.coerceIn(inset, maxWidth - capsuleW - inset), y = capsuleTop)
                     .size(width = capsuleW, height = capsuleH)
                     .clip(CircleShape)
                     .background(c.accentSoft),
@@ -1092,7 +1379,7 @@ internal fun BottomNav(
  *
  * 按压反馈用 graphicsLayer 缩放（0.92 → 1），**不用** Material ripple：
  * 外层 clickable 传 indication = null，所以点击时不会出现灰黑圆角蒙层。
- * 图标 / 文字颜色用 animateColorAsState 平滑过渡；选中切换时图标做
+ * 图标 / 文字颜色用 ferryInk 平滑过渡；选中切换时图标做
  * 1.08 → 1 的短弹簧回弹。
  */
 @Composable
@@ -1124,7 +1411,7 @@ private fun NavItem(
             firstRun = false
             return@LaunchedEffect
         }
-        if (active) {
+        if (active && coroutineContext[androidx.compose.ui.MotionDurationScale]?.scaleFactor != 0f) {
             bounce.snapTo(1.08f)
             bounce.animateTo(
                 targetValue = 1f,
@@ -1133,15 +1420,17 @@ private fun NavItem(
                     stiffness = Spring.StiffnessLow,
                 ),
             )
+        } else {
+            bounce.snapTo(1f)
         }
     }
 
-    val iconColor by animateColorAsState(
+    val iconColor by ferryInk(
         targetValue = if (active) c.onAccentSoft else c.text3,
         animationSpec = tween(180),
         label = "navIconColor",
     )
-    val labelColor by animateColorAsState(
+    val labelColor by ferryInk(
         targetValue = if (active) c.accent else c.text3,
         animationSpec = tween(180),
         label = "navLabelColor",
@@ -1150,13 +1439,7 @@ private fun NavItem(
     Column(
         Modifier
             .fillMaxSize()
-            // 关键：indication = null 禁用默认 ripple。
-            // 原来外层是 .clip(RoundedCornerShape(16.dp)).clickable { ... }，
-            // 点击会铺满一块灰黑圆角底，和青绿胶囊叠在一起很难看。
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-            ) { onClick() }
+            .ferryChoice(active, RoundedCornerShape(16.dp), Role.Tab, interaction, onClick)
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale
@@ -1195,7 +1478,7 @@ private fun NavItem(
                 ) {
                     Text(
                         if (badge > 99) "99+" else badge.toString(),
-                        color = Color.White,
+                        color = c.onAccent,
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -1342,7 +1625,8 @@ private fun RenameFavoriteDialog(
     isCustom: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
-    onForget: () -> Unit,
+    onForget: (() -> Unit)?,
+    heading: String = "常用电脑",
 ) {
     val c = Ferry.colors
     var text by remember { mutableStateOf(initial) }
@@ -1355,7 +1639,7 @@ private fun RenameFavoriteDialog(
         onDismissRequest = onDismiss,
         containerColor = c.surface,
         shape = RoundedCornerShape(24.dp),
-        title = { Text("常用电脑", fontWeight = FontWeight.Bold, fontSize = 18.sp) },
+        title = { Text(heading, fontWeight = FontWeight.Bold, fontSize = 18.sp) },
         text = {
             Column {
                 OutlinedTextField(
@@ -1390,7 +1674,7 @@ private fun RenameFavoriteDialog(
         },
         dismissButton = {
             Row {
-                TextButton(onClick = onForget) { Text("移除", color = c.danger) }
+                if (onForget != null) TextButton(onClick = onForget) { Text("移除", color = c.danger) }
                 TextButton(onClick = onDismiss) { Text("取消", color = c.text2) }
             }
         },

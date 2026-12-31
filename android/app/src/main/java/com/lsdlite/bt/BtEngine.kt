@@ -405,7 +405,7 @@ object BtEngine {
             files = offer.files,
         )
         BtController.note("收到 OFFER：${offer.files.size} 个，${offer.files.sumOf { it.size }} 字节")
-        val auto = appContext?.let { SettingsStore(it).autoAccept } == true
+        val auto = appContext?.let { SettingsStore(it).bluetoothAccept } == true
         val accepted = if (auto) true else {
             synchronized(decideLock) {
                 incomingDecision = null

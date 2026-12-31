@@ -1,6 +1,7 @@
 // Modified by Ferry Contributors from LocalSend 1.18.2 (Apache-2.0).
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -25,14 +26,22 @@ import 'package:localsend_app/provider/network/realtime_presence.dart';
 import 'package:localsend_app/provider/network/scan_facade.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
 import 'package:localsend_app/provider/outbox.dart';
+import 'package:localsend_app/provider/persistence_provider.dart';
+import 'package:localsend_app/provider/remote/native_bridge.dart';
+import 'package:localsend_app/provider/remote/remote_runtime.dart';
+import 'package:localsend_app/provider/remote/remote_state.dart';
+import 'package:localsend_app/provider/remote/remote_store.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/device_type_ext.dart';
 import 'package:localsend_app/util/favorites.dart';
 import 'package:localsend_app/util/native/file_picker.dart';
+import 'package:localsend_app/util/ui/snackbar.dart';
 import 'package:localsend_app/widget/dialogs/add_file_dialog.dart';
 import 'package:localsend_app/widget/ferry_ui.dart';
 import 'package:localsend_app/widget/outbox_dialog.dart';
+import 'package:localsend_app/widget/remote_transfers.dart';
+import 'package:localsend_app/widget/remote_ui.dart';
 import 'package:localsend_app/widget/rotating_widget.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:localsend_isolates/model/file_type.dart';
@@ -53,7 +62,7 @@ const double _twoColumnBreakpoint = 720;
 /// 左栏：要发送的内容（拖放区 + 2×2 选择按钮 / 已选文件列表）。
 /// 右栏：附近设备（局域网 + 蓝牙统一列表），传输中的会话以进度卡置顶。
 ///
-/// 点设备 = 立即发送。局域网发送走 [SendTabVm.onTapDeviceMultiSend]
+/// 点设备后按线路确认发送。局域网发送走 [SendTabVm.onTapDeviceMultiSend]
 /// （后台会话），这样进度直接显示在本页，不再整页跳转；
 /// 点进度卡可以打开原有的等待 / 进度详情页。
 class SendTab extends StatelessWidget {
@@ -64,39 +73,41 @@ class SendTab extends StatelessWidget {
     return ViewModelBuilder(
       provider: (ref) => sendTabVmProvider,
       init: (context) async => context.global.dispatchAsync(SendTabInitAction(context)), // ignore: discarded_futures
-      builder: (context, vm) {
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            final wide = constraints.maxWidth >= _twoColumnBreakpoint;
-            if (wide) {
-              return FerryPage(
-                title: t.sendTab.title,
-                subtitle: '选好内容，点一下设备就发出去',
-                scrollable: false,
-                children: [
-                  Expanded(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Expanded(flex: 11, child: _ContentPanel(vm: vm, expand: true)),
-                        const SizedBox(width: 16),
-                        Expanded(flex: 10, child: _DevicePanel(vm: vm, expand: true)),
-                      ],
-                    ),
-                  ),
-                ],
-              );
-            }
-            return FerryPage(
-              title: t.sendTab.title,
-              subtitle: '选好内容，点一下设备就发出去',
-              children: [
-                _ContentPanel(vm: vm, expand: false),
-                const SizedBox(height: 14),
-                _DevicePanel(vm: vm, expand: false),
-              ],
-            );
-          },
+      builder: content,
+    );
+  }
+
+  static Widget content(BuildContext context, SendTabVm vm) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= _twoColumnBreakpoint && constraints.maxHeight >= 548;
+        if (wide) {
+          return FerryPage(
+            title: t.sendTab.title,
+            subtitle: '选好内容，点一下设备就发出去',
+            scrollable: false,
+            children: [
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(flex: 11, child: _ContentPanel(vm: vm, expand: true)),
+                    const SizedBox(width: 16),
+                    Expanded(flex: 10, child: _DevicePanel(vm: vm, expand: true)),
+                  ],
+                ),
+              ),
+            ],
+          );
+        }
+        return FerryPage(
+          title: t.sendTab.title,
+          subtitle: '选好内容，点一下设备就发出去',
+          children: [
+            _ContentPanel(vm: vm, expand: false),
+            const SizedBox(height: 14),
+            _DevicePanel(vm: vm, expand: false),
+          ],
         );
       },
     );
@@ -104,10 +115,6 @@ class SendTab extends StatelessWidget {
 }
 
 Future<void> _pick(BuildContext context, FilePickerOption option) async {
-  if (option == FilePickerOption.clipboard) {
-    context.ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.realtime));
-    return;
-  }
   await context.global.dispatchAsync(PickFileAction(option: option, context: context));
 }
 
@@ -140,10 +147,17 @@ class _ContentPanel extends StatelessWidget {
           mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Row(children: [
-                Expanded(child: Text('要发送的内容', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700))),
-                OutboxButton(),
-              ]),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '要发送的内容',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: p.text),
+                  ),
+                ),
+                const OutboxButton(),
+              ],
+            ),
             const SizedBox(height: 14),
             if (expand) const Expanded(child: _DropZone()) else const SizedBox(height: 170, child: _DropZone()),
             const SizedBox(height: 12),
@@ -188,12 +202,15 @@ class _ContentPanel extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              OutboxButton(files: files, onSaved: () {
+              OutboxButton(
+                files: files,
+                onSaved: () {
                   if (context.mounted && identical(files, context.ref.read(selectedSendingFilesProvider))) {
                     context.ref.redux(selectedSendingFilesProvider).dispatch(ClearSelectionAction());
                   }
-                }),
-                FerryButton(
+                },
+              ),
+              FerryButton(
                 label: '清空',
                 style: FerryButtonStyle.secondary,
                 compact: true,
@@ -223,7 +240,7 @@ class _DropZone extends StatelessWidget {
       builder: (context, hover) => CustomPaint(
         painter: _DashedRRectPainter(color: hover ? p.accent : p.text3.withValues(alpha: 0.6), radius: 14),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
+          duration: FerryThemeFrame.inkDuration(context, 150),
           decoration: BoxDecoration(
             color: hover ? p.accentSoft.withValues(alpha: 0.6) : p.bg.withValues(alpha: 0.5),
             borderRadius: BorderRadius.circular(14),
@@ -318,7 +335,7 @@ class _PickerGrid extends StatelessWidget {
     final label = switch (option) {
       FilePickerOption.file => '选择文件',
       FilePickerOption.folder => '选择文件夹',
-      FilePickerOption.text => '发送文本 (.md)',
+      FilePickerOption.text => '发送文本',
       _ => option.label,
     };
     final icon = switch (option) {
@@ -355,9 +372,7 @@ class _FileRow extends StatelessWidget {
         height: 50,
         padding: const EdgeInsets.only(left: 4, right: 4),
         decoration: BoxDecoration(
-          color: isMessage
-              ? p.accentSoft.withValues(alpha: hover ? 0.85 : 0.65)
-              : (hover ? p.fill.withValues(alpha: 0.55) : Colors.transparent),
+          color: isMessage ? p.accentSoft.withValues(alpha: hover ? 0.85 : 0.65) : (hover ? p.fill.withValues(alpha: 0.55) : Colors.transparent),
           borderRadius: BorderRadius.circular(10),
         ),
         child: Row(
@@ -429,7 +444,7 @@ class _DeleteButton extends StatelessWidget {
       child: FerryHover(
         onTap: onTap,
         builder: (context, hover) => AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
+          duration: FerryThemeFrame.inkDuration(context, 120),
           width: 36,
           height: 36,
           decoration: BoxDecoration(
@@ -480,19 +495,21 @@ class _DevicePanelState extends State<_DevicePanel> with Refena {
   void _refreshDevices() {
     if (!mounted) return;
     if (++_round % 4 == 0) ref.redux(nearbyDevicesProvider).dispatch(StartMulticastScan());
-    unawaited(_presence.refresh(
-      discovered: () => ref.read(nearbyDevicesProvider).devices,
-      probe: (device) => verifyReceiver(ref, device),
-      onResult: (device, alive, _) {
-        if (!mounted) return;
-        final current = ref.read(nearbyDevicesProvider).devices[device.fingerprint];
-        if (alive && current == null) {
-          unawaited(ref.redux(nearbyDevicesProvider).dispatchAsync(RegisterDeviceAction(device)));
-        } else if (!alive && current != null) {
-          ref.redux(nearbyDevicesProvider).dispatch(RemoveDeviceAction(device.fingerprint));
-        }
-      },
-    ));
+    unawaited(
+      _presence.refresh(
+        discovered: () => ref.read(nearbyDevicesProvider).devices,
+        probe: (device) => verifyReceiver(ref, device),
+        onResult: (device, alive, _) {
+          if (!mounted) return;
+          final current = ref.read(nearbyDevicesProvider).devices[device.fingerprint];
+          if (alive && current == null) {
+            unawaited(ref.redux(nearbyDevicesProvider).dispatchAsync(RegisterDeviceAction(device)));
+          } else if (!alive && current != null) {
+            ref.redux(nearbyDevicesProvider).dispatch(RemoveDeviceAction(device.fingerprint));
+          }
+        },
+      ),
+    );
   }
 
   @override
@@ -519,23 +536,238 @@ class _DevicePanelState extends State<_DevicePanel> with Refena {
     }
   }
 
+  String _label(String key, String name) {
+    final alias = ref.read(persistenceProvider).remoteAlias(key);
+    return alias.isEmpty ? name : alias;
+  }
+
+  Future<void> _rename(Receiver receiver) async {
+    await renameFerryTarget(context, receiver.key, receiver.name, receiver.channel);
+    if (mounted) setState(() {});
+  }
+
+  // null 取消，false 立即发送，true 留在待发送。这里不签发任何计费许可。
+  Future<bool?> _choice(Receiver receiver, List<CrossFile> files, String line, {bool queueOnly = false, String? note}) async {
+    if (!queueOnly && ref.read(persistenceProvider).skipSendConfirmation(line)) return false;
+    final size = files.fold<int>(0, (bytes, file) => bytes + file.size);
+    final automatic = ferryBox.loaded && ferryBox.store.auto(receiver);
+    final detail =
+        note ??
+        (queueOnly
+            ? (automatic ? '设备离线，加入待发送后会在上线时自动发送。' : '设备暂时离线，加入待发送后会在上线时提醒你。')
+            : '本次使用${receiver.channel}。${receiver.remote ? '中转与计费网络仍按各自授权执行。' : ''}');
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('发送给「${_label(receiver.key, receiver.name)}」', maxLines: 2, overflow: TextOverflow.ellipsis),
+        content: SizedBox(
+          width: 380,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(files.first.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+                Text('共 ${files.length} 项 · ${ferryBytes(size)}'),
+                const SizedBox(height: 14),
+                Text(detail),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
+          if (ferryBox.loaded) TextButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('加入待发送')),
+          if (!queueOnly) FilledButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('确认发送')),
+        ],
+      ),
+    );
+  }
+
+  Future<bool> _allowLocal(Receiver receiver, List<CrossFile> files, String line) async {
+    final queued = await _choice(receiver, files, line);
+    if (!mounted || queued == null) return false;
+    if (!identical(files, ref.read(selectedSendingFilesProvider))) {
+      context.showSnackBar('所选内容发生变化，请重新确认。');
+      return false;
+    }
+    if (!queued) return true;
+    await remoteAction(context, () async {
+      await ferryBox.enqueue(receiver, files);
+      if (!mounted) return;
+      if (identical(files, ref.read(selectedSendingFilesProvider))) ref.redux(selectedSendingFilesProvider).dispatch(ClearSelectionAction());
+      context.showSnackBar('已加入待发送');
+    });
+    return false;
+  }
+
   Future<void> _sendToDevice(Device device) async {
+    final running = ref
+        .read(sendProvider)
+        .values
+        .any(
+          (session) =>
+              session.target.ip == device.ip &&
+              const {SessionStatus.waiting, SessionStatus.sending, SessionStatus.finishedWithErrors}.contains(session.status),
+        );
+    if (Platform.isWindows && !running) {
+      if (ref.read(selectedSendingFilesProvider).isEmpty) await _openAddDialog(context);
+      if (!mounted) return;
+      final files = ref.read(selectedSendingFilesProvider);
+      if (files.isEmpty || !await _allowLocal(Receiver.wifi(device), files, 'lan') || !mounted) return;
+    }
     await widget.vm.onTapDeviceMultiSend(context, device);
   }
 
+  final _submitting = <String>{};
+
+  Future<void> _sendBound(RemotePeer peer) => remoteAction(context, () async {
+    if (!_submitting.add(peer.key)) return;
+    setState(() {});
+    try {
+      if (ref.read(selectedSendingFilesProvider).isEmpty) await _openAddDialog(context);
+      if (!mounted) return;
+      final files = ref.read(selectedSendingFilesProvider);
+      if (files.isEmpty) return;
+      final receiver = Receiver.remote(peer);
+      final target = await ferryBox.verify(receiver);
+      if (!mounted) return;
+      if (ferryRemote.state.byKey(peer.key) == null) throw const RemoteError('设备已解绑，请重新选择。');
+      final queue = await _choice(
+        receiver,
+        files,
+        target?.lan == null ? peer.line : 'lan',
+        queueOnly: target == null,
+        note: target?.lan != null ? '已核对设备身份，将通过局域网发送。' : null,
+      );
+      if (queue == null || !mounted) return;
+      if (!identical(files, ref.read(selectedSendingFilesProvider))) throw const RemoteError('所选内容已变化，请重新确认。');
+      if (ferryRemote.state.byKey(peer.key) == null) throw const RemoteError('绑定已变更，请重新选择。');
+      if (queue) {
+        await ferryBox.enqueue(receiver, files);
+        if (mounted) context.showSnackBar('已加入待发送');
+      } else if (target?.lan != null) {
+        final checked = await ferryBox.verify(receiver);
+        if (!mounted) return;
+        if (checked?.lan == null || !identical(files, ref.read(selectedSendingFilesProvider))) {
+          throw const RemoteError('网络或所选内容发生变化，请重新确认。');
+        }
+        await widget.vm.onTapDeviceMultiSend(context, checked!.lan!);
+        return;
+      } else {
+        await ferryRemote.send(peer.key, RemoteDraft(files: files));
+        if (mounted) context.showSnackBar('已提交远程传输，可在本页查看进度');
+      }
+      if (mounted && identical(files, ref.read(selectedSendingFilesProvider))) {
+        ref.redux(selectedSendingFilesProvider).dispatch(ClearSelectionAction());
+      }
+    } finally {
+      _submitting.remove(peer.key);
+      if (mounted) setState(() {});
+    }
+  });
+
+  Widget _boundDevices(bool hasFiles) => ListenableBuilder(
+    listenable: ferryRemote,
+    builder: (ctx, _) {
+      final state = ferryRemote.state;
+      final p = FerryPalette.ofContext(ctx);
+      final peers = state.targets;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '我的设备',
+                  style: TextStyle(fontSize: 13.5, color: p.text2, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+          if (peers.isEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 5, bottom: 7),
+              child: Text('绑定后，异地设备也会出现在这里。', style: TextStyle(fontSize: 12, color: p.text2)),
+            ),
+          for (final peer in peers)
+            Builder(
+              builder: (ctx) {
+                final lan = findBoundLan(peer, widget.vm.nearbyDevices);
+                final online = state.available && peer.online;
+                final sending = _submitting.contains(peer.key);
+                final subtitle = lan != null
+                    ? '优先验证局域网'
+                    : online
+                    ? '${peer.channel} · 在线'
+                    : '${peer.channel} · 离线，可暂存';
+                return _DeviceRowShell(
+                  icon: Icons.devices_rounded,
+                  iconColor: p.onAccentSoft,
+                  iconBg: p.accentSoft,
+                  name: _label(peer.key, peer.name),
+                  subtitle: subtitle,
+                  tags: const <Widget>[],
+                  trailing: FerryButton(
+                    label: sending
+                        ? '处理中'
+                        : !hasFiles
+                        ? '选文件'
+                        : online || lan != null
+                        ? '发送'
+                        : '待发送',
+                    compact: true,
+                    style: hasFiles ? FerryButtonStyle.primary : FerryButtonStyle.secondary,
+                    onTap: sending ? null : () => _sendBound(peer),
+                  ),
+                  onTap: sending ? null : () => _sendBound(peer),
+                );
+              },
+            ),
+          Divider(color: p.border, height: 15),
+          Text(
+            '附近设备',
+            style: TextStyle(fontSize: 13.5, color: p.text2, fontWeight: FontWeight.w600),
+          ),
+        ],
+      );
+    },
+  );
+
   Future<void> _sendViaBluetooth() async {
+    final target = ferryBox.loaded ? ferryBox.bluetooth : null;
+    if (target == null) {
+      context.showSnackBar('请等待蓝牙连接完成');
+      return;
+    }
     var files = ref.read(selectedSendingFilesProvider);
     if (files.isEmpty) {
       await _openAddDialog(context);
+      if (!mounted) return;
       files = ref.read(selectedSendingFilesProvider);
       if (files.isEmpty) return;
     }
-    final target = ferryBox.bluetooth;
+    if (!mounted) return;
+    if (ferryBox.bluetooth?.key != target.key) {
+      context.showSnackBar('蓝牙连接已改变，请重新选择。');
+      return;
+    }
+    if (!await _allowLocal(target, files, 'bt') || !mounted) return;
+    if (ferryBox.bluetooth?.key != target.key) {
+      context.showSnackBar('蓝牙连接已改变，请重新选择。');
+      return;
+    }
     var pending = List<CrossFile>.of(files);
-    final error = await ref.notifier(btControllerProvider).sendCrossFiles(files, onRemaining: (indices) async {
-      pending = [for (final i in indices) files[i]];
-    });
-    if (target != null && error != null && !refused(error) && pending.isNotEmpty) {
+    final error = await ref
+        .notifier(btControllerProvider)
+        .sendCrossFiles(
+          files,
+          onRemaining: (indices) async {
+            pending = [for (final i in indices) files[i]];
+          },
+        );
+    if (error != null && !refused(error) && pending.isNotEmpty) {
       try {
         await ferryBox.enqueue(target, pending, error: error);
       } catch (e) {
@@ -560,12 +792,14 @@ class _DevicePanelState extends State<_DevicePanel> with Refena {
     _onSessionsChanged(sessions);
     final bt = context.watch(btControllerProvider);
     final btAvailable = _btAvailable();
+    final btTarget = Platform.isWindows && ferryBox.loaded ? ferryBox.bluetooth : null;
     final hasFiles = vm.selectedFiles.isNotEmpty;
 
     final activeSessions = sessions.values.toList();
     final btSending = bt.progress != null && bt.progress!.direction != 'recv';
 
     final items = <Widget>[
+      if (Platform.isWindows) const RemoteTransferList(receiving: false),
       for (final s in activeSessions)
         _SessionCard(
           session: s,
@@ -577,18 +811,25 @@ class _DevicePanelState extends State<_DevicePanel> with Refena {
           onClose: () => ref.notifier(sendProvider).closeSession(s.sessionId),
         ),
       if (btSending) _BtProgressCard(state: bt),
+      if (Platform.isWindows) _boundDevices(hasFiles),
       if (btAvailable)
         _BluetoothDeviceRow(
           state: bt,
           hasFiles: hasFiles,
           onSend: _sendViaBluetooth,
+          displayName: btTarget == null ? null : _label(btTarget.key, btTarget.name),
+          rename: btTarget == null ? null : () => _rename(btTarget),
           onConnect: () => ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.bluetooth)),
         ),
       ...vm.nearbyDevices.map((device) {
         final fav = vm.favoriteDevices.findDevice(device);
+        final local = Receiver.wifi(device);
+        final canRename = Platform.isWindows && canIdentifyDevice(device.fingerprint);
+        final name = fav?.alias ?? device.alias;
         return _LanDeviceRow(
           device: device,
-          name: fav?.alias ?? device.alias,
+          name: canRename ? _label(local.key, name) : name,
+          rename: canRename ? () => _rename(local) : null,
           isFavorite: fav != null,
           hasFiles: hasFiles,
           busy: sessions.values.any((s) => s.target.ip == device.ip && s.status == SessionStatus.sending),
@@ -617,7 +858,7 @@ class _DevicePanelState extends State<_DevicePanel> with Refena {
             children: [
               Expanded(
                 child: Text(
-                  '附近设备',
+                  '发送到',
                   style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: p.text),
                 ),
               ),
@@ -970,7 +1211,7 @@ class _DeviceRowShell extends StatelessWidget {
     return FerryHover(
       onTap: onTap,
       builder: (context, hover) => AnimatedContainer(
-        duration: const Duration(milliseconds: 120),
+        duration: FerryThemeFrame.inkDuration(context, 120),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
         decoration: BoxDecoration(
           color: hover ? p.fill.withValues(alpha: 0.6) : p.fill.withValues(alpha: 0),
@@ -1009,10 +1250,15 @@ class _DeviceRowShell extends StatelessWidget {
               ),
             ),
             if (hoverAction != null)
-              AnimatedOpacity(
-                opacity: hover ? 1 : 0,
-                duration: const Duration(milliseconds: 120),
-                child: IgnorePointer(ignoring: !hover, child: hoverAction),
+              IconButtonTheme(
+                data: IconButtonThemeData(
+                  style: IconButton.styleFrom(
+                    foregroundColor: hover ? p.text : p.text2,
+                    visualDensity: VisualDensity.compact,
+                    minimumSize: const Size.square(34),
+                  ),
+                ),
+                child: hoverAction!,
               ),
             const SizedBox(width: 6),
             trailing,
@@ -1031,7 +1277,9 @@ class _LanDeviceRow extends StatelessWidget {
   final bool busy;
   final VoidCallback onTap;
 
+  final VoidCallback? rename;
   const _LanDeviceRow({
+    this.rename,
     required this.device,
     required this.name,
     required this.isFavorite,
@@ -1056,21 +1304,24 @@ class _LanDeviceRow extends StatelessWidget {
       name: name,
       subtitle: subtitle,
       tags: [
-        FerryTag(text: 'Wi-Fi', color: p.green, background: p.greenBg),
+        FerryTag(text: '局域网', color: p.green, background: p.greenBg),
         if (isFavorite) Icon(Icons.star_rounded, size: 14, color: p.accent),
       ],
       onTap: busy ? null : onTap,
-      hoverAction: Tooltip(
-        message: '设备详情',
-        waitDuration: const Duration(milliseconds: 600),
-        child: FerryHover(
-          onTap: () async => context.push(() => DeviceDetailsPage(device: device)),
-          builder: (context, hover) => SizedBox(
-            width: 30,
-            height: 30,
-            child: Icon(Icons.info_outline_rounded, size: 17, color: hover ? p.text : p.text3),
-          ),
-        ),
+      hoverAction: PopupMenuButton<String>(
+        tooltip: '局域网设备选项',
+        icon: const Icon(Icons.more_horiz_rounded, size: 18),
+        onSelected: (item) async {
+          if (item == 'name') {
+            rename?.call();
+          } else {
+            await context.push(() => DeviceDetailsPage(device: device));
+          }
+        },
+        itemBuilder: (ctx) => [
+          if (rename != null) const PopupMenuItem(value: 'name', child: Text('修改局域网名称')),
+          const PopupMenuItem(value: 'info', child: Text('设备详情')),
+        ],
       ),
       trailing: busy
           ? FerryTag(text: '传输中', color: p.accent, background: p.accentSoft)
@@ -1091,7 +1342,11 @@ class _BluetoothDeviceRow extends StatelessWidget {
   final Future<void> Function() onSend;
   final VoidCallback onConnect;
 
+  final String? displayName;
+  final VoidCallback? rename;
   const _BluetoothDeviceRow({
+    this.displayName,
+    this.rename,
     required this.state,
     required this.hasFiles,
     required this.onSend,
@@ -1102,7 +1357,7 @@ class _BluetoothDeviceRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = FerryPalette.ofContext(context);
     final connected = state.connected;
-    final alias = state.peerAlias;
+    final alias = displayName ?? state.peerAlias;
 
     if (!connected) {
       return _DeviceRowShell(
@@ -1123,6 +1378,7 @@ class _BluetoothDeviceRow extends StatelessWidget {
       iconBg: p.blueBg,
       name: alias != null && alias.isNotEmpty ? alias : '蓝牙设备',
       subtitle: 'Ferry SPP · 已连接',
+      hoverAction: rename == null ? null : IconButton(tooltip: '修改蓝牙名称', onPressed: rename, icon: const Icon(Icons.edit_outlined, size: 16)),
       tags: [FerryTag(text: '蓝牙', color: p.blue, background: p.blueBg)],
       onTap: state.busy ? null : () async => onSend(),
       trailing: state.busy

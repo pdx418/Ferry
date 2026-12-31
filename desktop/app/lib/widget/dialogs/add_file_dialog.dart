@@ -167,7 +167,7 @@ class _OptionCardState extends State<_OptionCard> {
       child: GestureDetector(
         onTap: widget.onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
+          duration: FerryThemeFrame.inkDuration(context, 120),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           decoration: BoxDecoration(
             color: _hover ? p.accentSoft : p.fill,

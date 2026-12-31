@@ -10,6 +10,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -58,7 +61,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -72,22 +77,46 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lsdlite.UiState
 import com.lsdlite.model.PickedFile
 import com.lsdlite.protocol.TextShareHelper
+import com.lsdlite.realtime.PrivateText
 import com.lsdlite.realtime.WechatPaste
 import com.lsdlite.receive.ClipboardIncoming
 
 private val SheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+
+// Measure the hosting window before entering the dialog's own layout.
+@Composable
+internal fun ferryWindowHeight() = with(LocalDensity.current) {
+    LocalWindowInfo.current.containerSize.height.toDp()
+}
 
 /** 统一外观的底部弹窗：自绘拖拽条，背景走卡片表面色，直接全展开。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FerrySheet(
     onDismiss: () -> Unit,
+    maxFraction: Float = 2f / 3f,
+    content: @Composable () -> Unit,
+) {
+    FerrySheet(onDismiss, maxFraction, rememberModalBottomSheetState(skipPartiallyExpanded = true), content)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun FerrySheet(
+    onDismiss: () -> Unit,
+    maxFraction: Float,
+    state: androidx.compose.material3.SheetState,
     content: @Composable () -> Unit,
 ) {
     val c = Ferry.colors
+    // Material needs the full viewport to place its drag anchors. Limit only the
+    // content and reserve the space used by the handle and system bottom insets.
+    val maxHeight = ferryWindowHeight() * maxFraction
+    val bottom = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
+    val bodyHeight = (maxHeight - 20.dp - bottom).coerceAtLeast(1.dp)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = state,
         shape = SheetShape,
         containerColor = c.surface,
         contentColor = c.text,
@@ -102,7 +131,7 @@ internal fun FerrySheet(
             )
         },
     ) {
-        content()
+        Column(Modifier.fillMaxWidth().heightIn(max = bodyHeight)) { content() }
     }
 }
 
@@ -157,6 +186,13 @@ fun SettingsSheet(
     onClearRealtimeDir: () -> Unit = {},
     onAutoStartReceive: (Boolean) -> Unit = {},
     onMigrate: ((Boolean) -> Unit)? = null,
+    onRemote: () -> Unit = {},
+    onTraffic: () -> Unit = {},
+    onQueue: () -> Unit = {},
+    onTheme: () -> Unit = {},
+    onRemoteReceive: (String, Boolean) -> Unit = { _, _ -> },
+    onPair: () -> Unit = {},
+    onAskFolder: (Boolean) -> Unit = {},
 ) {
     FerrySheet(onDismiss) {
         SettingsContent(
@@ -171,6 +207,8 @@ fun SettingsSheet(
             onClearRealtimeDir = onClearRealtimeDir,
             onAutoStartReceive = onAutoStartReceive,
             onMigrate = onMigrate,
+            onRemote = onRemote, onTraffic = onTraffic, onQueue = onQueue, onTheme = onTheme,
+            onRemoteReceive = onRemoteReceive, onPair = onPair, onAskFolder = onAskFolder,
         )
     }
 }
@@ -189,155 +227,164 @@ internal fun SettingsContent(
     onClearRealtimeDir: () -> Unit = {},
     onAutoStartReceive: (Boolean) -> Unit = {},
     onMigrate: ((Boolean) -> Unit)? = null,
+    onRemote: () -> Unit = {},
+    onTraffic: () -> Unit = {},
+    onQueue: () -> Unit = {},
+    onTheme: () -> Unit = {},
+    onRemoteReceive: (String, Boolean) -> Unit = { _, _ -> },
+    onPair: () -> Unit = {},
+    onAskFolder: (Boolean) -> Unit = {},
 ) {
     val c = Ferry.colors
     val focusManager = LocalFocusManager.current
     var showChangelog by remember { mutableStateOf(false) }
     var alias by remember { mutableStateOf(state.alias) }
-    // 开关的值以 state 为准（改了就落盘，state 会同步更新）。
-    // 用 remember(state.autoAccept) 而不是 remember {}：否则外部改了 state
-    // （比如另一处设置、或恢复默认）时这里的开关不会跟着变。
-    var auto by remember(state.autoAccept) { mutableStateOf(state.autoAccept) }
+    var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(PrefPage.ROOT) }
+    val back = { page = PrefPage.ROOT }
+    androidx.activity.compose.BackHandler(page != PrefPage.ROOT && !showChangelog, back)
+    val auto = state.autoAccept
     var autoStartRecv by remember(state.autoStartReceive) { mutableStateOf(state.autoStartReceive) }
     var rtUseDefault by remember(state.realtimeUseDefaultDir) { mutableStateOf(state.realtimeUseDefaultDir) }
-    run {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .imePadding()
-                .padding(bottom = 12.dp),
-        ) {
-            SheetHeader("设置", onClose = onDismiss) {
-                PillButton(
-                    text = "更新日志",
-                    icon = Icons.Outlined.History,
-                    onClick = {
-                        focusManager.clearFocus()
-                        showChangelog = true
-                    },
-                )
+    androidx.compose.runtime.key(page) {
+        Column(Modifier.fillMaxWidth().imePadding()) {
+            SheetHeader(page.title, onClose = if (page == PrefPage.ROOT) onDismiss else back) {
+                if (page != PrefPage.ROOT) PillButton("返回", back, style = PillStyle.Neutral)
             }
-
-            Column(
-                Modifier
-                    .padding(horizontal = 16.dp)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(c.bg)
-                    .border(1.dp, c.border, RoundedCornerShape(18.dp)),
-            ) {
-                SettingRow("本机名称", "电脑端看到的名字") {
-                    NameField(
-                        value = alias,
-                        onValueChange = { alias = it.take(32) },
-                    )
-                }
-                HorizontalDivider(color = c.fill, thickness = 1.dp, modifier = Modifier.padding(start = 16.dp))
-                SettingRow("启动默认开启局域网接收", "打开 Ferry 时自动开启 53317 端口接收") {
-                    FerrySwitch(checked = autoStartRecv, onCheckedChange = {
-                        autoStartRecv = it
-                        onAutoStartReceive(it)
-                    })
-                }
-                HorizontalDivider(color = c.fill, thickness = 1.dp, modifier = Modifier.padding(start = 16.dp))
-                SettingRow("免确认直接接收", "电脑发来的文件自动保存") {
-                    FerrySwitch(checked = auto, onCheckedChange = {
-                        auto = it
-                        // 开关改了就立刻落盘，不用等「保存设置」——
-                        // 用户经常改了开关就滑走关掉弹窗，等保存按钮永远不会点。
-                        onAutoAccept(it)
-                    })
-                }
-                HorizontalDivider(color = c.fill, thickness = 1.dp, modifier = Modifier.padding(start = 16.dp))
-                SettingRow(
-                    label = "保存位置",
-                    descContent = {
-                        FolderTagSubtitle(
-                            text = state.saveLabel.ifBlank { "默认下载目录" },
-                            highlighted = state.customSaveDir,
-                        )
-                    },
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (state.customSaveDir) {
-                            PillButton("默认", onClearDir, style = PillStyle.Neutral)
-                        }
-                        PillButton("更改", onPickDir, style = PillStyle.Soft)
-                    }
-                }
-                HorizontalDivider(color = c.fill, thickness = 1.dp, modifier = Modifier.padding(start = 16.dp))
-                SettingRow("实时保存用默认文件夹", "关闭时每次手动选路径；开启后直存下方文件夹") {
-                    FerrySwitch(checked = rtUseDefault, onCheckedChange = {
-                        rtUseDefault = it
-                        onRealtimeUseDefaultDir(it)
-                    })
-                }
-                HorizontalDivider(color = c.fill, thickness = 1.dp, modifier = Modifier.padding(start = 16.dp))
-                SettingRow(
-                    label = "实时默认文件夹",
-                    descContent = {
-                        FolderTagSubtitle(
-                            text = state.realtimeSaveLabel.ifBlank { "跟随接收目录" },
-                            highlighted = state.realtimeCustomSaveDir,
-                        )
-                    },
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (state.realtimeCustomSaveDir) {
-                            PillButton("默认", onClearRealtimeDir, style = PillStyle.Neutral)
-                        }
-                        PillButton("更改", onPickRealtimeDir, style = PillStyle.Soft)
-                    }
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    val context = LocalContext.current
-                    val connected by WechatPaste.connected.collectAsStateWithLifecycle()
-                    HorizontalDivider(color = c.fill, thickness = 1.dp, modifier = Modifier.padding(start = 16.dp))
-                    SettingRow(
-                        "微信贴上与 QQ 拖图",
-                        if (connected) "已开启。微信点输入框贴上，QQ 拖图松手即发"
-                        else "在系统无障碍设置中开启 Ferry",
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
+                if (page == PrefPage.ROOT) {
+                    SettingsHome(state, { page = it }, onQueue, onRemote, onPair, onTraffic, onTheme, { showChangelog=true })
+                } else if (page == PrefPage.RULES) {
+                    PermissionChoices(state, onAutoAccept, onRemoteReceive)
+                } else {
+                    Column(
+                        Modifier
+                        .padding(horizontal = 16.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(c.bg)
+                        .border(1.dp, c.border, RoundedCornerShape(18.dp)),
                     ) {
-                        PillButton(if (connected) "管理" else "去开启", onClick = {
-                            focusManager.clearFocus()
-                            try {
-                                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                            } catch (_: ActivityNotFoundException) {
-                                Toast.makeText(context, "请在系统设置中搜索「无障碍」", Toast.LENGTH_LONG).show()
+                        if (page == PrefPage.DEVICE) {
+                            SettingRow("本机名称", "电脑端看到的名字") {
+                                NameField(
+                                    value = alias,
+                                    onValueChange = { alias = it.take(32) },
+                                )
                             }
-                        }, style = PillStyle.Soft)
-                    }
-                }
-                if (onMigrate != null) {
-                    HorizontalDivider(color = c.fill, thickness = 1.dp, modifier = Modifier.padding(start = 16.dp))
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Text("数据迁移", color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Text("旧版导出，新版导入。核对后再卸载旧版。", color = c.text2, fontSize = 12.sp)
-                        Spacer(Modifier.height(10.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PillButton("导出迁移包", { focusManager.clearFocus(); onMigrate(true) }, Modifier.weight(1f))
-                            PillButton("导入迁移包", { focusManager.clearFocus(); onMigrate(false) }, Modifier.weight(1f))
+                            HorizontalDivider(color = c.fill, thickness = 1.dp, modifier = Modifier.padding(start = 16.dp))
+                            SettingRow("启动默认开启局域网接收", "打开 Ferry 时自动开启 53317 端口接收") {
+                                FerrySwitch(checked = autoStartRecv, onCheckedChange = {
+                                        autoStartRecv = it
+                                        onAutoStartReceive(it)
+                                    })
+                            }
+                            HorizontalDivider(color = c.fill)
+                            SettingRow("蓝牙状态", "自动接收和直接发送请在「免确认设置」中调整") {
+                                SmallText(if (state.btLink.connected) "已连接" else "未连接")
+                            }
                         }
+                        if (page == PrefPage.STORAGE) {
+                            SettingRow(
+                                label = "保存位置",
+                                descContent = {
+                                    FolderTagSubtitle(
+                                        text = state.saveLabel.ifBlank { "默认下载目录" },
+                                        highlighted = state.customSaveDir,
+                                    )
+                                },
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (state.customSaveDir) {
+                                        PillButton("默认", onClearDir, style = PillStyle.Neutral)
+                                    }
+                                    PillButton("更改", onPickDir, style = PillStyle.Soft)
+                                }
+                            }
+                            HorizontalDivider(color = c.fill, thickness = 1.dp, modifier = Modifier.padding(start = 16.dp))
+                            SettingRow("远程接收时询问目录", "开启后会关闭两条远程线路的自动接收") {
+                                FerrySwitch(checked = state.remoteLocal.askFolder, onCheckedChange = onAskFolder)
+                            }
+                            HorizontalDivider(color = c.fill, thickness = 1.dp, modifier = Modifier.padding(start = 16.dp))
+                            SettingRow("实时保存用默认文件夹", "关闭时每次手动选路径；开启后直存下方文件夹") {
+                                FerrySwitch(checked = rtUseDefault, onCheckedChange = {
+                                        rtUseDefault = it
+                                        onRealtimeUseDefaultDir(it)
+                                    })
+                            }
+                            HorizontalDivider(color = c.fill, thickness = 1.dp, modifier = Modifier.padding(start = 16.dp))
+                            SettingRow(
+                                label = "实时默认文件夹",
+                                descContent = {
+                                    FolderTagSubtitle(
+                                        text = state.realtimeSaveLabel.ifBlank { "跟随接收目录" },
+                                        highlighted = state.realtimeCustomSaveDir,
+                                    )
+                                },
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (state.realtimeCustomSaveDir) {
+                                        PillButton("默认", onClearRealtimeDir, style = PillStyle.Neutral)
+                                    }
+                                    PillButton("更改", onPickRealtimeDir, style = PillStyle.Soft)
+                                }
+                            }
+                            HorizontalDivider(color = c.fill)
+                            HistoryLimitField()
+                        }
+                        if (page == PrefPage.TOOLS) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                val context = LocalContext.current
+                                val connected by WechatPaste.connected.collectAsStateWithLifecycle()
+                                HorizontalDivider(color = c.fill, thickness = 1.dp, modifier = Modifier.padding(start = 16.dp))
+                                SettingRow(
+                                    "微信贴上与 QQ 拖图",
+                                    if (connected) "已开启。微信点输入框贴上，QQ 拖图松手即发"
+                                    else "在系统无障碍设置中开启 Ferry",
+                                ) {
+                                    PillButton(if (connected) "管理" else "去开启", onClick = {
+                                            focusManager.clearFocus()
+                                            try {
+                                                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                            } catch (_: ActivityNotFoundException) {
+                                                Toast.makeText(context, "请在系统设置中搜索「无障碍」", Toast.LENGTH_LONG).show()
+                                            }
+                                        }, style = PillStyle.Soft)
+                                }
+                            }
+                            if (onMigrate != null) {
+                                HorizontalDivider(color = c.fill, thickness = 1.dp, modifier = Modifier.padding(start = 16.dp))
+                                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                    Text("数据迁移", color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("旧版导出，新版导入。核对后再卸载旧版。", color = c.text2, fontSize = 12.sp)
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        PillButton("导出迁移包", { focusManager.clearFocus(); onMigrate(true) }, Modifier.weight(1f))
+                                        PillButton("导入迁移包", { focusManager.clearFocus(); onMigrate(false) }, Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                            SettingsLink(Icons.Outlined.History, "版本信息", "查看更新记录", last = true) { showChangelog=true }
+                        }
+                    }
+                    if (page == PrefPage.DEVICE) {
+                        Spacer(Modifier.height(18.dp))
+                        Text(
+                            "$FerryVersionLabel · 局域网与蓝牙点对点直连，不经任何服务器",
+                            color = c.text3,
+                            fontSize = 11.5.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        PrimaryButton(
+                            "保存设置",
+                            onClick = { onSave(alias.trim(), auto) },
+                            enabled = alias.isNotBlank(),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
                     }
                 }
             }
-
-            Spacer(Modifier.height(18.dp))
-            Text(
-                "$FerryVersionLabel · 局域网与蓝牙点对点直连，不经任何服务器",
-                color = c.text3,
-                fontSize = 11.5.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-            )
-            Spacer(Modifier.height(14.dp))
-            PrimaryButton(
-                "保存设置",
-                onClick = { onSave(alias.trim(), auto) },
-                enabled = alias.isNotBlank(),
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
         }
     }
 
@@ -496,26 +543,30 @@ private fun SettingRow(
 // ---------------------------------------------------------------- 发文本
 
 @Composable
-fun SendTextSheet(onDismiss: () -> Unit, onAdd: (String) -> Unit) {
+fun SendTextSheet(onDismiss: () -> Unit, onAdd: (String) -> Unit, onDirect: (String) -> Unit) {
     val c = Ferry.colors
     var text by remember { mutableStateOf("") }
+    var warning by remember { mutableStateOf("") }
+    val sensitive = remember(text) { PrivateText.detected(text) }
     val focus = remember { FocusRequester() }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 
     FerrySheet(onDismiss) {
+        if (sensitive) ProtectRemoteSecrets()
         val suggestedName = remember(text) {
-            if (text.isBlank()) "笔记.md" else TextShareHelper.suggestMarkdownFileName(text, "0000")
+            if (sensitive || text.isBlank()) "笔记.md" else TextShareHelper.suggestMarkdownFileName(text, "0000")
         }
         val byteLen = remember(text) { text.trim().toByteArray(Charsets.UTF_8).size.toLong() }
         Column(
             Modifier
                 .fillMaxWidth()
                 .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(bottom = 12.dp),
         ) {
-            SheetHeader("发送文本（Markdown）", "自动存成 .md 文件后发送", onClose = onDismiss)
+            SheetHeader("发送文字", "直接发送文字，或保存为 Markdown 文件", onClose = onDismiss)
             Box(
                 Modifier
                     .padding(horizontal = 16.dp)
@@ -531,7 +582,7 @@ fun SendTextSheet(onDismiss: () -> Unit, onAdd: (String) -> Unit) {
                 }
                 BasicTextField(
                     value = text,
-                    onValueChange = { text = it },
+                    onValueChange = { text = it; warning = "" },
                     textStyle = TextStyle(color = c.text, fontSize = 15.sp, lineHeight = 22.sp),
                     cursorBrush = SolidColor(c.accent),
                     modifier = Modifier
@@ -551,7 +602,7 @@ fun SendTextSheet(onDismiss: () -> Unit, onAdd: (String) -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "将存为：$suggestedName",
+                    if (sensitive) "私密内容仅可在线确认发送" else "将存为：$suggestedName",
                     color = c.text2,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
@@ -562,30 +613,81 @@ fun SendTextSheet(onDismiss: () -> Unit, onAdd: (String) -> Unit) {
                 Text(humanSize(byteLen), color = c.text3, fontSize = 11.5.sp)
             }
             Spacer(Modifier.height(12.dp))
-            Row(
-                Modifier.padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                PillButton(
-                    "粘贴",
-                    { clipboard.getText()?.text?.let { text += it } },
-                    style = PillStyle.Neutral,
-                    icon = Icons.Outlined.ContentPaste,
-                    height = 48.dp,
-                )
-                PrimaryButton(
-                    "存为 .md 并加入待发",
-                    onClick = { onAdd(text) },
-                    enabled = text.isNotBlank(),
-                    modifier = Modifier.weight(1f),
-                )
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                RemoteAction("直接发文字", Modifier.fillMaxWidth(), primary = true, enabled = text.isNotBlank()) { onDirect(text.trim()) }
+                if (warning.isNotBlank()) RemoteHint(warning, true)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    RemoteAction("粘贴", Modifier.weight(1f)) {
+                        val content = runCatching { clipboard.getText()?.text }.getOrNull().orEmpty()
+                        when {
+                            content.isBlank() -> warning = "剪贴板里没有可用的文字"
+                            PrivateText.detected(content) -> warning = PrivateText.CLIP_HINT
+                            else -> { text += content; warning = "" }
+                        }
+                    }
+                    RemoteAction("存为 .md", Modifier.weight(1f), enabled = text.isNotBlank() && !sensitive) { onAdd(text) }
+                }
             }
         }
     }
 }
 
 // ---------------------------------------------------------------- 发送剪贴板（极速直发）
+
+private data class PrivateConfirmation(val target: SendTarget, val send: (SendTarget) -> Unit)
+
+private fun SendTarget.privateLabel(): String {
+    val suffix = when (this) {
+        is SendTarget.Remote -> peer.id.takeLast(8)
+        is SendTarget.Lan -> device.ip
+        is SendTarget.Fav -> online?.ip.orEmpty()
+        is SendTarget.Bt -> address
+    }
+    val name = PrivateText.display(targetTitle(this), "已连接设备")
+    return "「$name」\n" + targetChannel(this) + " · " + suffix
+}
+
+internal fun SendTarget.onlineForPrivateSend(): Boolean = when (this) {
+    is SendTarget.Remote -> online && peer.verified
+    is SendTarget.Lan -> true
+    is SendTarget.Fav -> online != null
+    is SendTarget.Bt -> connected && address.isNotBlank()
+}
+
+/** 确认框停留时设备有可能下线或重新绑定，只有同一身份才能继续。 */
+internal fun resolvePrivateTarget(chosen: SendTarget, targets: List<SendTarget>): SendTarget? =
+    targets.singleOrNull { current ->
+        current.key == chosen.key && current.onlineForPrivateSend() && when {
+            current is SendTarget.Remote && chosen is SendTarget.Remote -> true
+            current is SendTarget.Lan && chosen is SendTarget.Lan -> current.device.isHttps == chosen.device.isHttps
+            current is SendTarget.Fav && chosen is SendTarget.Fav ->
+                current.online?.key == chosen.online?.key && current.online?.isHttps == chosen.online?.isHttps
+            else -> current is SendTarget.Bt && chosen is SendTarget.Bt
+        }
+    }
+
+@Composable
+internal fun rememberPrivateSend(targets: List<SendTarget>, notice: (String) -> Unit):
+    (SendTarget, String, (SendTarget) -> Unit) -> Unit {
+    var pending by remember { mutableStateOf<PrivateConfirmation?>(null) }
+    pending?.let { approval ->
+        RemoteConfirm("确认发送私密内容？",
+            "这段文字可能含部署凭证、邀请码或带密钥的链接。接收人可能用它访问你的服务或文件。" +
+                "本机不会把这段文字写入实时历史。请核对本次接收设备。\n\n" +
+                approval.target.privateLabel(), "确认发送",
+            { pending = null }, danger = true) {
+            val current = resolvePrivateTarget(approval.target, targets)
+            if (current == null) notice("接收设备已变化，请重新选择") else approval.send(current)
+        }
+    }
+    return { target, body, send ->
+        when {
+            !PrivateText.detected(body) -> send(target)
+            !target.onlineForPrivateSend() -> notice(PrivateText.QUEUE_HINT)
+            else -> pending = PrivateConfirmation(target, send)
+        }
+    }
+}
 
 @Composable
 fun ClipboardSendSheet(
@@ -594,9 +696,10 @@ fun ClipboardSendSheet(
     onDismiss: () -> Unit,
     onSendNow: (SendTarget) -> Unit,
     onAddToQueue: () -> Unit,
+    typed: Boolean = false,
 ) {
     FerrySheet(onDismiss) {
-        ClipboardSendContent(text, targets, onDismiss, onSendNow, onAddToQueue)
+        ClipboardSendContent(text, targets, onDismiss, onSendNow, onAddToQueue, typed)
     }
 }
 
@@ -607,12 +710,18 @@ internal fun ClipboardSendContent(
     onDismiss: () -> Unit,
     onSendNow: (SendTarget) -> Unit,
     onAddToQueue: () -> Unit,
+    typed: Boolean = false,
 ) {
     val c = Ferry.colors
-    val readyTargets = remember(targets) {
+    val sensitive = remember(text) { PrivateText.detected(text) }
+    var warning by remember(text) { mutableStateOf("") }
+    val guarded = rememberPrivateSend(targets) { warning = it }
+    if (sensitive) ProtectRemoteSecrets()
+    val readyTargets = remember(targets, sensitive) {
         targets
             .filter {
-                when (it) {
+                if (sensitive) it.onlineForPrivateSend() else when (it) {
+                    is SendTarget.Remote -> it.online
                     is SendTarget.Lan -> true
                     is SendTarget.Fav -> it.online != null
                     is SendTarget.Bt -> it.connected
@@ -626,7 +735,8 @@ internal fun ClipboardSendContent(
             .verticalScroll(rememberScrollState())
             .padding(bottom = 14.dp),
     ) {
-        SheetHeader("发送剪贴板", "仅传纯文字 · 不存文件，直接弹框显示在对方屏幕", onClose = onDismiss)
+        SheetHeader(if (typed) "发送文字" else "发送剪贴板", if (typed) "选择接收设备，直接发送文字内容"
+            else "作为实时消息发送文字，不保存为文件", onClose = onDismiss)
         Box(
             Modifier
                 .padding(horizontal = 16.dp)
@@ -638,7 +748,8 @@ internal fun ClipboardSendContent(
                 .verticalScroll(rememberScrollState())
                 .padding(14.dp),
         ) {
-            Text(text, color = c.text, fontSize = 14.sp, lineHeight = 20.sp)
+            Text(if (sensitive) "检测到私密内容，预览已隐藏。请核对接收设备。" else text,
+                color = c.text, fontSize = 14.sp, lineHeight = 20.sp)
         }
         Spacer(Modifier.height(6.dp))
         Text(
@@ -649,10 +760,23 @@ internal fun ClipboardSendContent(
         )
         Spacer(Modifier.height(14.dp))
 
+        if (sensitive) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (readyTargets.isEmpty()) RemoteHint(PrivateText.QUEUE_HINT, true)
+                if (warning.isNotBlank()) RemoteHint(warning, true)
+                readyTargets.forEach { target ->
+                    RemoteAction("发送到 " + target.privateLabel(), Modifier.fillMaxWidth(), primary = true) {
+                        guarded(target, text, onSendNow)
+                    }
+                }
+            }
+            return@Column
+        }
         if (readyTargets.isNotEmpty()) {
             val primary = readyTargets.first()
             PrimaryButton(
-                text = "立即弹给 ${targetTitle(primary)}（${targetChannel(primary)}）",
+                text = "发送到 ${targetTitle(primary)}（${targetChannel(primary)}）",
                 icon = Icons.AutoMirrored.Outlined.Send,
                 onClick = { onSendNow(primary) },
                 modifier = Modifier.padding(horizontal = 16.dp),
@@ -665,7 +789,7 @@ internal fun ClipboardSendContent(
                 ) {
                     readyTargets.drop(1).forEach { t ->
                         PillButton(
-                            text = "弹给 ${targetTitle(t)}（${targetChannel(t)}）",
+                            text = "发给 ${targetTitle(t)}（${targetChannel(t)}）",
                             icon = if (t is SendTarget.Bt) Icons.Outlined.Bluetooth else Icons.Outlined.LaptopWindows,
                             onClick = { onSendNow(t) },
                             style = PillStyle.Soft,
@@ -678,7 +802,7 @@ internal fun ClipboardSendContent(
             Spacer(Modifier.height(10.dp))
         } else {
             Text(
-                "当前没有直接在线的电脑，可先放进待发区再点击目标设备",
+                "没有在线设备，可以先放入待发区，再选择接收设备。",
                 color = c.text3,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
@@ -686,6 +810,12 @@ internal fun ClipboardSendContent(
             Spacer(Modifier.height(8.dp))
         }
 
+        targets.filterIsInstance<SendTarget.Remote>().filterNot { it.online }.forEach { target ->
+            RemoteAction("暂存给 " + target.peer.displayName, Modifier.padding(horizontal = 16.dp).fillMaxWidth()) {
+                onSendNow(target)
+            }
+            Spacer(Modifier.height(8.dp))
+        }
         PillButton(
             text = "放入待发区",
             onClick = onAddToQueue,
@@ -699,12 +829,14 @@ internal fun ClipboardSendContent(
 }
 
 private fun targetTitle(t: SendTarget): String = when (t) {
+    is SendTarget.Remote -> t.peer.displayName
     is SendTarget.Fav -> t.fav.label
     is SendTarget.Lan -> t.device.alias
     is SendTarget.Bt -> t.name
 }
 
 private fun targetChannel(t: SendTarget): String = when (t) {
+    is SendTarget.Remote -> t.route
     is SendTarget.Bt -> "蓝牙"
     else -> "Wi-Fi"
 }
@@ -816,7 +948,7 @@ fun AllPendingSheet(
     onClipboard: () -> Unit = {},
 ) {
     LaunchedEffect(files.isEmpty()) { if (files.isEmpty()) onDismiss() }
-    FerrySheet(onDismiss) {
+    FerrySheet(onDismiss, maxFraction = .5f) {
         AllPendingContent(files, totalBytes, locked, onDismiss, onRemove, onClear, onPickFiles, onPickFolder, onSendText, onClipboard)
     }
 }

@@ -3,14 +3,17 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:ffi/ffi.dart';
 import 'package:flutter/services.dart';
 import 'package:localsend_app/model/persistence/realtime_message.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_app/util/markdown_helper.dart';
+import 'package:localsend_app/util/remote_privacy.dart';
 import 'package:pasteboard/pasteboard.dart';
 import 'package:path/path.dart' as p_path;
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:uuid/uuid.dart';
+import 'package:win32/win32.dart' as windows;
 
 const int maxRealtimeEntries = 100;
 const _uuid = Uuid();
@@ -249,10 +252,12 @@ class RealtimeHubController extends Notifier<RealtimeHubState> {
     required String senderAlias,
     required String channel,
     required String text,
+    String? messageId,
   }) async {
     if (text.trim().isEmpty) return null;
+    final receivedAt = ClipboardPrivacy.generation;
     final msg = RealtimeMessage(
-      id: _uuid.v4(),
+      id: messageId ?? _uuid.v4(),
       direction: RealtimeDirection.incoming,
       peerAlias: senderAlias.trim().isNotEmpty ? senderAlias.trim() : '未知设备',
       channel: channel,
@@ -260,9 +265,9 @@ class RealtimeHubController extends Notifier<RealtimeHubState> {
       text: text,
       timestamp: DateTime.now().toUtc(),
     );
-    await _append(msg, incoming: true);
+    await _append(msg, incoming: true, durable: messageId != null);
     if (state.autoCopy) {
-      await copyMessage(msg);
+      await copyMessage(msg, automaticAt: receivedAt);
     }
     return msg;
   }
@@ -273,7 +278,9 @@ class RealtimeHubController extends Notifier<RealtimeHubState> {
     required File imageFile,
     String? imageName,
     String caption = '',
+    String? messageId,
   }) async {
+    final receivedAt = ClipboardPrivacy.generation;
     if (!await imageFile.exists()) return null;
     final size = await imageFile.length();
     if (size <= 0) return null;
@@ -294,7 +301,7 @@ class RealtimeHubController extends Notifier<RealtimeHubState> {
     final dims = await _probeDims(stored);
 
     final msg = RealtimeMessage(
-      id: _uuid.v4(),
+      id: messageId ?? _uuid.v4(),
       direction: RealtimeDirection.incoming,
       peerAlias: senderAlias.trim().isNotEmpty ? senderAlias.trim() : '未知设备',
       channel: channel,
@@ -306,9 +313,9 @@ class RealtimeHubController extends Notifier<RealtimeHubState> {
       imageDims: dims,
       timestamp: DateTime.now().toUtc(),
     );
-    await _append(msg, incoming: true);
+    await _append(msg, incoming: true, durable: messageId != null);
     if (state.autoCopy) {
-      await copyMessage(msg);
+      await copyMessage(msg, automaticAt: receivedAt);
     }
     return msg;
   }
@@ -320,10 +327,11 @@ class RealtimeHubController extends Notifier<RealtimeHubState> {
     bool failed = false,
     String? errorMessage,
     String? targetKey,
+    String? messageId,
   }) async {
     if (text.trim().isEmpty) return null;
     final msg = RealtimeMessage(
-      id: _uuid.v4(),
+      id: messageId ?? _uuid.v4(),
       direction: RealtimeDirection.outgoing,
       peerAlias: peerAlias.trim().isNotEmpty ? peerAlias.trim() : '对方设备',
       channel: channel,
@@ -334,7 +342,7 @@ class RealtimeHubController extends Notifier<RealtimeHubState> {
       errorMessage: errorMessage,
       targetKey: targetKey,
     );
-    await _append(msg, incoming: false);
+    await _append(msg, incoming: false, durable: messageId != null);
     return msg;
   }
 
@@ -347,6 +355,7 @@ class RealtimeHubController extends Notifier<RealtimeHubState> {
     bool failed = false,
     String? errorMessage,
     String? targetKey,
+    String? messageId,
   }) async {
     if (!await storedFile.exists()) return null;
     final size = await storedFile.length();
@@ -354,7 +363,7 @@ class RealtimeHubController extends Notifier<RealtimeHubState> {
     final dims = await _probeDims(storedFile);
 
     final msg = RealtimeMessage(
-      id: _uuid.v4(),
+      id: messageId ?? _uuid.v4(),
       direction: RealtimeDirection.outgoing,
       peerAlias: peerAlias.trim().isNotEmpty ? peerAlias.trim() : '对方设备',
       channel: channel,
@@ -369,13 +378,14 @@ class RealtimeHubController extends Notifier<RealtimeHubState> {
       errorMessage: errorMessage,
       targetKey: targetKey,
     );
-    await _append(msg, incoming: false);
+    await _append(msg, incoming: false, durable: messageId != null);
     return msg;
   }
 
   Future<void> updateMessageStatus(
     String id, {
     required bool failed, String? errorMessage, String? peerAlias, String? channel, String? targetKey,
+    bool durable = false,
   }) async {
     final next = state.messages.map((m) {
       if (m.id != id) return m;
@@ -385,7 +395,22 @@ class RealtimeHubController extends Notifier<RealtimeHubState> {
       );
     }).toList();
     state = state.copyWith(messages: next);
-    await _save(next);
+    await _save(next, durable: durable);
+  }
+
+  /// 远程重试可能已存在于内存，仍需确认实际写盘成功才允许清理传输副本。
+  Future<void> persistMessage(String id) async {
+    await loadFuture;
+    final message = state.messages.where((item) => item.id == id).firstOrNull;
+    if (message == null) throw const FileSystemException('消息已移除。');
+    if (message.type == RealtimeType.image) {
+      final path = message.imagePath;
+      if (path == null || await File(path).length() != message.imageSize) {
+        throw const FileSystemException('实时图片副本已移除或修改。');
+      }
+      if (!state.messages.any((item) => item.id == id)) throw const FileSystemException('消息已移除。');
+    }
+    await _save(state.messages, durable: true);
   }
 
   Future<void> deleteMessage(String id) async {
@@ -400,7 +425,7 @@ class RealtimeHubController extends Notifier<RealtimeHubState> {
       unreadCount: _unreadIds.length,
       clearToast: state.toastIncoming?.id == id,
     );
-    await _save(next);
+    if (!await _save(next)) return;
     if (target?.imagePath != null) {
       await _safeDelete(target!.imagePath!);
     }
@@ -410,7 +435,7 @@ class RealtimeHubController extends Notifier<RealtimeHubState> {
     final entries = state.messages.map((m) => m.id == id ? m.copyWith(starred: !m.starred) : m).toList();
     final cap = _capHistory(entries, maxRealtimeEntries);
     _updateHistory(cap.kept);
-    await _save(cap.kept);
+    if (!await _save(cap.kept)) return;
     for (final item in cap.evicted) {
       if (item.imagePath != null) await _safeDelete(item.imagePath!);
     }
@@ -421,13 +446,15 @@ class RealtimeHubController extends Notifier<RealtimeHubState> {
     final old = state.messages;
     final kept = old.where((m) => m.starred).toList();
     _updateHistory(kept);
-    await _save(kept);
+    if (!await _save(kept)) return;
     for (final item in old) {
       if (!item.starred && item.imagePath != null) await _safeDelete(item.imagePath!);
     }
   }
 
-  Future<bool> copyMessage(RealtimeMessage msg) async {
+  Future<bool> copyMessage(RealtimeMessage msg, {int? automaticAt}) async {
+    bool allowed() => automaticAt == null || state.autoCopy && ClipboardPrivacy.canSync(automaticAt, msg.text);
+    if (!allowed()) return false;
     try {
       if (msg.type == RealtimeType.image) {
         final path = msg.imagePath;
@@ -435,6 +462,7 @@ class RealtimeHubController extends Notifier<RealtimeHubState> {
         final file = File(path);
         if (!await file.exists()) return false;
         final bytes = await file.readAsBytes();
+        if (!allowed()) return false;
         await Pasteboard.writeImage(bytes);
         return true;
       } else {
@@ -459,12 +487,13 @@ class RealtimeHubController extends Notifier<RealtimeHubState> {
     );
   }
 
-  Future<void> _append(RealtimeMessage msg, {required bool incoming}) async {
+  Future<void> _append(RealtimeMessage msg, {required bool incoming, required bool durable}) async {
+    if (durable) await loadFuture;
     final res = appendRealtimeEntry(state.messages, msg);
     final unread = incoming && !(state.viewingTab && _visible(msg));
     if (unread) _unreadIds.add(msg.id);
-    _updateHistory(res.kept, toast: unread ? msg : null);
-    await _save(res.kept);
+    _updateHistory(res.kept, toast: unread && !hasPrivateFerryText(msg.text) && !ClipboardPrivacy.paused ? msg : null);
+    if (!await _save(res.kept, durable: durable)) return;
     for (final e in res.evicted) {
       if (e.imagePath != null) {
         await _safeDelete(e.imagePath!);
@@ -518,41 +547,61 @@ class RealtimeHubController extends Notifier<RealtimeHubState> {
     }
     if (_needsSaveAfterLoad || cap.evicted.isNotEmpty) {
       _needsSaveAfterLoad = false;
-      await _save(capped);
+      if (!await _save(capped)) return;
       for (final old in cap.evicted) {
         if (old.imagePath != null) await _safeDelete(old.imagePath!);
       }
     }
   }
 
-  Future<void> _save(List<RealtimeMessage> list) {
+  Future<bool> _save(List<RealtimeMessage> list, {bool durable = false}) async {
     // 首次异步历史尚未合并完前先不落盘，避免用半份列表覆盖磁盘上的旧历史。
     if (!_historyLoaded) {
       _needsSaveAfterLoad = true;
-      return Future.value();
+      if (durable) throw const FileSystemException('历史记录仍在加载。');
+      return false;
     }
     final snapshot = List<RealtimeMessage>.unmodifiable(list);
     final run = _saveChain.then((_) => _writeSnapshotToDisk(snapshot));
     _saveChain = run.catchError((_) {});
-    return run;
+    try {
+      await run;
+      return true;
+    } on Object {
+      if (durable) rethrow;
+      return false;
+    }
   }
 
   Future<void> _writeSnapshotToDisk(List<RealtimeMessage> list) async {
+    await _baseDir.create(recursive: true);
+    final tmp = File('${_historyFile.path}.${_uuid.v4()}.tmp');
+    await tmp.create(exclusive: true);
     try {
-      if (!await _baseDir.exists()) {
-        await _baseDir.create(recursive: true);
+      final records = <Map<String, dynamic>>[];
+      for (final message in list) {
+        final private = hasPrivateFerryText(message.text);
+        // 可在当前会话主动复制，敏感正文和配文不进入明文历史文件。
+        if (private && message.type == RealtimeType.text) continue;
+        records.add({...message.toJson(), if (private) 'text': ''});
       }
-      final tmp = File('${_historyFile.path}.tmp');
-      await tmp.writeAsString(jsonEncode(list.map((e) => e.toJson()).toList()), flush: true);
-      try {
-        await tmp.rename(_historyFile.path);
-      } on FileSystemException {
-        if (await _historyFile.exists()) {
-          await _historyFile.delete();
-        }
+      await tmp.writeAsString(jsonEncode(records), flush: true);
+      if (Platform.isWindows) {
+        // 同目录原子替换。遇到共享锁、磁盘不足等情况，原历史必须保持可用。
+        using((arena) {
+          final src = tmp.path.toNativeUtf16(allocator: arena);
+          final dst = _historyFile.path.toNativeUtf16(allocator: arena);
+          if (windows.MoveFileEx(src, dst, windows.MOVEFILE_REPLACE_EXISTING | windows.MOVEFILE_WRITE_THROUGH) == 0) {
+            throw const FileSystemException('无法更新实时历史记录。');
+          }
+        });
+      } else {
         await tmp.rename(_historyFile.path);
       }
-    } catch (_) {}
+    } catch (_) {
+      await _safeDelete(tmp.path);
+      rethrow;
+    }
   }
 
   Future<void> _safeDelete(String path) async {

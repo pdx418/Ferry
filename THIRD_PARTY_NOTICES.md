@@ -1,6 +1,6 @@
 # 第三方来源与许可
 
-本清单对应 Ferry 0.5.0 的 Android 和 Windows 源码。Ferry 的原创代码按 [Apache-2.0](LICENSE) 提供，[品牌图标](BRANDING.md) 单独授权。原作者声明见 [NOTICE](NOTICE)。清单记录核对依据，完整条款以对应版本的许可原文为准。
+本清单对应 Ferry 0.6.0 的 Android 和 Windows 源码。Ferry 的原创代码按 [Apache-2.0](LICENSE) 提供，[品牌图标](BRANDING.md) 单独授权。原作者声明见 [NOTICE](NOTICE)。清单记录核对依据，完整条款以对应版本的许可原文为准。
 
 ## 仓库中直接包含的内容
 
@@ -20,20 +20,28 @@ Gradle Wrapper JAR 的 SHA-256 为 `7d3a4ac4de1c32b59bc6a4eb8ecb8e612ccd0cf1ae1e
 
 | 核对范围 | 条目 | 依据 |
 | --- | ---: | --- |
-| [Android 发布运行时](licenses/android.tsv) | 76 | Gradle `releaseRuntimeClasspath` 的实际 AAR/JAR。48 项查包内许可，27 项查 POM，1 项查父 POM。均查到 Apache-2.0。 |
-| [Flutter 工作区的外部包](licenses/dart.tsv) | 254 | [pubspec.lock](desktop/pubspec.lock) 中 251 个托管包和 3 个固定提交的 Git 包，逐项看包内许可。另有 5 项 SDK 和 1 项本地路径引用。 |
-| [Windows 构建使用的 Rust 外部包](licenses/rust-windows.tsv) | 305 | 从 [Cargo.lock](desktop/Cargo.lock) 和 `cargo metadata --filter-platform x86_64-pc-windows-msvc` 取版本及许可。保留声明中的组合关系。`allo-isolate` 依据包内 LICENSE。 |
+| [Android 发布运行时](licenses/android.tsv) | 78 | Gradle `releaseRuntimeClasspath` 的实际 AAR/JAR。48 项查包内许可，28 项查 POM，2 项查父 POM。均查到 Apache-2.0。 |
+| [Android 原生库的 Rust 依赖](licenses/rust-android.tsv) | 221 | 对 [ferry_remote](desktop/packages/ferry_remote) 分别解析 arm64-v8a、armeabi-v7a 和 x86_64 的普通依赖，分别为 221、219、221 项。合并同名同版本的包，排除构建工具、过程宏和测试依赖。 |
+| [Flutter 工作区的外部包](licenses/dart.tsv) | 256 | [pubspec.lock](desktop/pubspec.lock) 中 253 个托管包和 3 个固定提交的 Git 包，逐项看包内许可。另有 5 项 SDK 和 1 项本地路径引用。 |
+| [Windows 构建使用的 Rust 外部包](licenses/rust-windows.tsv) | 306 | 从 [Cargo.lock](desktop/Cargo.lock) 和 `cargo metadata --filter-platform x86_64-pc-windows-msvc` 取版本及许可。保留声明中的组合关系。`allo-isolate` 依据包内 LICENSE。 |
 | [Cargokit 本次构建用的 Dart 包](licenses/cargokit-build.tsv) | 24 | Windows 构建生成的 `build_tool_runner` 实际解析结果。与 Cargokit 自身开发、测试用的锁文件范围不同。 |
+
+二维码功能使用以下版本，链接指向对应的源码包。
+
+- Android 使用 [ZXing Core 3.5.3](https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3-sources.jar) 和 [JourneyApps ZXing Android Embedded 4.3.0](https://repo.maven.apache.org/maven2/com/journeyapps/zxing-android-embedded/4.3.0/zxing-android-embedded-4.3.0-sources.jar)。两者均采用 Apache-2.0，许可依据见 [Android 清单](licenses/android.tsv)。
+- Windows 使用 [zxing2 0.2.4](https://pub.dev/api/archives/zxing2-0.2.4.tar.gz) 和 [charcode 1.4.0](https://pub.dev/api/archives/charcode-1.4.0.tar.gz)。两者均采用 BSD-3-Clause，保留各自许可和署名。
 
 Android 的直接测试依赖包括 [JUnit 4.13.2](https://github.com/junit-team/junit4/blob/r4.13.2/LICENSE-junit.txt)（EPL-1.0）、[Robolectric 4.16](https://repo.maven.apache.org/maven2/org/robolectric/robolectric/4.16/robolectric-4.16.pom)（MIT）和 [AndroidX Test Core 1.6.1](https://dl.google.com/dl/android/maven2/androidx/test/core/1.6.1/core-1.6.1.pom)（Apache-2.0）。它们未计入发布运行时。Flutter 框架的原许可见 [Flutter 3.41.9](https://github.com/flutter/flutter/blob/3.41.9/LICENSE)，引擎还包含各自授权的组件。
 
 ## 在安装包中查找许可
 
-Android 构建将根目录的 `LICENSE`、`NOTICE`、`BRANDING.md`、本说明和 `android.tsv` 放在 APK 的 `assets/ferry-licenses/`。Gradle 用发布运行时实际解析出的组件和版本核对清单。依赖变化时，需要重新核对内容和许可。
+Android 构建将根目录的 `LICENSE`、`NOTICE`、`BRANDING.md`、本说明、`android.tsv`、`rust-android.tsv`、[组件索引](licenses/android/COMPONENTS.tsv)和[许可正文](licenses/android/LICENSE-TEXTS.txt)放在 APK 的 `assets/ferry-licenses/`。同一目录还保留 Android 源码自带的 [SCANNER-LICENSE.txt](android/app/src/main/assets/ferry-licenses/SCANNER-LICENSE.txt) 和 [SCANNER-NOTICE.txt](android/app/src/main/assets/ferry-licenses/SCANNER-NOTICE.txt)。索引中每项的末列对应正文中的 SHA-256 标记。Rust 组件的来源列可直接获取对应版本的源码包，校验值见 [Cargo.lock](desktop/Cargo.lock)。
+
+Gradle 核对发布运行时的 AAR/JAR。发行脚本按三个目标分别运行 `cargo tree --locked --offline -p ferry_remote --edges normal,no-proc-macro`，结合 `cargo metadata` 复核许可，逐字节比对 APK 内的十份许可文件，并检查三个架构的原生库。依赖已缓存时，从仓库根目录运行 `python -B tools/release_notices.py --android` 可单独检查。升级依赖后先核对清单和许可，再用 `--write-android` 更新索引和正文，检查差异后重建 APK。
 
 Windows 便携包保留 Flutter 的 `data/flutter_assets/NOTICES.Z`。在 `licenses/COMPONENTS.tsv` 里按组件名查找文本编号，再到 `licenses/LICENSE-TEXTS.txt` 查对应原文。相同条款只存一份，各组件、署名和出处分别列出。`licenses/MPL-SOURCES.txt` 提供未修改的 MPL 包的对应版本源码链接。清单也包含构建工具和其他平台的锁定依赖。
 
-部分 Rust 包内没有独立存放项目许可。两个 Flutter Rust Bridge 组件采用同一项目同一版本随 Dart 包提供的 MIT 原文。对于清单里可选用 Apache-2.0、且没有附带项目许可原文的 `asn1-rs-impl`、`dart-sys`、`webrtc` 和 `yasna`，打包时选用 Apache-2.0，另保留包中附带的第三方声明。
+部分 Rust 包内没有独立存放项目许可。两个 Flutter Rust Bridge 组件采用同一项目同一版本随 Dart 包提供的 MIT 原文。[mqttbytes 0.6.0](https://crates.io/crates/mqttbytes/0.6.0) 用于 EMQX 线路的 MQTT 报文编解码，按包内 Cargo.toml 的声明随附 Apache-2.0 正文。对于清单里可选用 Apache-2.0、且没有附带项目许可原文的 `asn1-rs-impl`、`dart-sys`、`jni`、`rustls-platform-verifier-android`、`webrtc` 和 `yasna`，打包时选用 Apache-2.0，另保留包中附带的第三方声明。
 
 ## 对外分发二进制文件前
 

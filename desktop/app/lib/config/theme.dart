@@ -1,4 +1,7 @@
 // Modified by Ferry Contributors from LocalSend 1.18.2 (Apache-2.0).
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:localsend_app/gen/strings.g.dart';
@@ -10,6 +13,93 @@ import 'package:refena_flutter/refena_flutter.dart';
 import 'package:yaru/yaru.dart' as yaru;
 
 final _borderRadius = BorderRadius.circular(5);
+
+/// An opaque backing keeps the previous route out of every visible frame,
+/// including the exposed edge of the incoming page and a pop mid-animation.
+class _FerryPageTransitions extends PageTransitionsBuilder {
+  const _FerryPageTransitions();
+
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 220);
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final offset = MediaQuery.disableAnimationsOf(context)
+        ? const AlwaysStoppedAnimation(Offset.zero)
+        : Tween<Offset>(begin: const Offset(0, 0.02), end: Offset.zero).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation);
+    return ColoredBox(
+      color: Theme.of(context).scaffoldBackgroundColor,
+      child: ClipRect(
+        child: SlideTransition(position: offset, child: child),
+      ),
+    );
+  }
+}
+
+/// Button hovers and selected text normally animate within a palette. On a
+/// palette change all ink and fill must switch with the scaffold, including
+/// controls already halfway through a hover. Keep focus, input and scroll state.
+class FerryThemeFrame extends StatefulWidget {
+  const FerryThemeFrame({required this.child, super.key});
+  final Widget child;
+
+  static Duration inkDuration(BuildContext context, int milliseconds) {
+    final frame = context.dependOnInheritedWidgetOfExactType<_PaletteChange>();
+    return frame?.changing == true || MediaQuery.disableAnimationsOf(context) ? Duration.zero : Duration(milliseconds: milliseconds);
+  }
+
+  @override
+  State<FerryThemeFrame> createState() => _FerryThemeFrameState();
+}
+
+class _FerryThemeFrameState extends State<FerryThemeFrame> {
+  ColorScheme? _previous;
+  bool _changing = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final scheme = Theme.of(context).colorScheme;
+    if (scheme == _previous) return;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows && scheme.brightness != _previous?.brightness) {
+      unawaited(_setCaption(scheme.brightness));
+    }
+    if (_previous != null && !_changing) {
+      _changing = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() => _changing = false);
+      });
+    }
+    _previous = scheme;
+  }
+
+  Future<void> _setCaption(Brightness brightness) async {
+    try {
+      await const MethodChannel('ferry/windowAppearance').invokeMethod<void>('setDark', brightness == Brightness.dark);
+    } on MissingPluginException {
+      // Other embedders can use the same shell without a native title bar.
+    } on PlatformException {
+      // A native frame is optional. Content always follows the app preference.
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _PaletteChange(changing: _changing, child: widget.child);
+}
+
+class _PaletteChange extends InheritedWidget {
+  const _PaletteChange({required this.changing, required super.child});
+  final bool changing;
+
+  @override
+  bool updateShouldNotify(_PaletteChange oldWidget) => changing != oldWidget.changing;
+}
 
 // ---------------------------------------------------------------------------
 // Ferry v0.7「森林鼠尾草 · Forest Sage」
@@ -27,6 +117,7 @@ class FerryPalette {
   final Color fill;
   final Color accent;
   final Color accentHover;
+  Color get onAccent => isDark ? bg : Colors.white;
   final Color accentSoft;
   final Color onAccentSoft;
   final Color text;
@@ -74,7 +165,7 @@ class FerryPalette {
     onAccentSoft: Color(0xFF155641),
     text: Color(0xFF132820),
     text2: Color(0xFF4A6359),
-    text3: Color(0xFF839990),
+    text3: Color(0xFF546E62),
     green: Color(0xFF1FA36E),
     greenBg: Color(0xFFDEF4E9),
     blue: Color(0xFF2C6E91),
@@ -96,7 +187,7 @@ class FerryPalette {
     onAccentSoft: Color(0xFF6AD2AD),
     text: Color(0xFFEDF4F0),
     text2: Color(0xFF9BB1A7),
-    text3: Color(0xFF647B71),
+    text3: Color(0xFF90A79D),
     green: Color(0xFF34D399),
     greenBg: Color(0x2934D399),
     blue: Color(0xFF60A5FA),
@@ -157,6 +248,12 @@ ThemeData getTheme(ColorMode colorMode, Color customColor, Brightness brightness
   return ThemeData(
     colorScheme: colorScheme,
     useMaterial3: true,
+    pageTransitionsTheme: PageTransitionsTheme(
+      builders: {
+        ...const PageTransitionsTheme().builders,
+        TargetPlatform.windows: const _FerryPageTransitions(),
+      },
+    ),
     // Ferry patch (v0.6): 桌面端紧凑密度。
     visualDensity: VisualDensity.compact,
     // Ferry patch (v0.7): Forest Sage —— 页面底色 bg，卡片 card。
@@ -289,11 +386,11 @@ ColorScheme _ferryColorScheme(Brightness brightness) {
     brightness: brightness,
   ).copyWith(
     primary: p.accent,
-    onPrimary: Colors.white,
+    onPrimary: p.onAccent,
     primaryContainer: p.accentSoft,
     onPrimaryContainer: p.onAccentSoft,
     secondary: p.accent,
-    onSecondary: Colors.white,
+    onSecondary: p.onAccent,
     secondaryContainer: p.fill,
     onSecondaryContainer: p.text,
     tertiary: p.blue,

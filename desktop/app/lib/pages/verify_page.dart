@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/provider/security_provider.dart';
 import 'package:localsend_app/util/fingerprint_alphabet.dart';
+import 'package:localsend_app/widget/ferry_ui.dart';
 import 'package:localsend_app/widget/responsive_list_view.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 
@@ -55,13 +56,17 @@ class _VerifyPageState extends State<VerifyPage> {
         padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 20),
         children: [
           Center(
-            child: SegmentedButton<VerifyMode>(
-              segments: [
-                ButtonSegment(value: VerifyMode.icons, label: Text(t.verifyPage.icons)),
-                ButtonSegment(value: VerifyMode.text, label: Text(t.verifyPage.text)),
-              ],
-              selected: {_mode},
-              onSelectionChanged: (selection) => setState(() => _mode = selection.first),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              primary: false,
+              child: FerrySegmented<VerifyMode>(
+                segments: [
+                  (VerifyMode.icons, t.verifyPage.icons),
+                  (VerifyMode.text, t.verifyPage.text),
+                ],
+                value: _mode,
+                onChanged: (mode) => setState(() => _mode = mode),
+              ),
             ),
           ),
           const SizedBox(height: 20),

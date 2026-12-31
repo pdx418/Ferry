@@ -51,7 +51,7 @@ def probe():
 def commands(ipv6, offline):
     cmd = ["cargo", "test", "--locked"] + (["--offline"] if offline else [])
     yield cmd + [
-        "--lib", "-p", "localsend", "-p", "rust_lib_localsend_app", "--features", "localsend/full",
+        "--lib", "-p", "localsend", "-p", "rust_lib_localsend_app", "-p", "ferry_remote", "--features", "localsend/full",
         "--", "--skip", "lists_paired_devices_without_error", "--test-threads=2",
     ]
     tests = cmd + ["-p", "localsend", "--features", "full"]

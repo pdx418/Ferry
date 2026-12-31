@@ -3,22 +3,24 @@
 // Do not manually edit this file.
 
 // ignore_for_file: no_leading_underscores_for_library_prefixes
+
 import 'dart:async' as _i5;
 import 'dart:ui' as _i3;
 
 import 'package:flutter/material.dart' as _i9;
 import 'package:localsend_app/gen/strings.g.dart' as _i11;
+import 'package:localsend_app/model/persistence/bt_history_device.dart' as _i13;
 import 'package:localsend_app/model/persistence/color_mode.dart' as _i10;
-import 'package:localsend_app/model/persistence/favorite_device.dart' as _i7;
+import 'package:localsend_app/model/persistence/favorite_device.dart' as _i8;
 import 'package:localsend_app/model/persistence/quick_save_mode.dart' as _i12;
-import 'package:localsend_app/model/persistence/receive_history_entry.dart' as _i6;
-import 'package:localsend_app/model/send_mode.dart' as _i13;
+import 'package:localsend_app/model/persistence/receive_history_entry.dart' as _i7;
+import 'package:localsend_app/model/send_mode.dart' as _i14;
 import 'package:localsend_app/provider/persistence_provider.dart' as _i4;
-import 'package:localsend_isolates/model/device.dart' as _i14;
+import 'package:localsend_isolates/model/device.dart' as _i15;
 import 'package:localsend_isolates/model/stored_security_context.dart' as _i2;
 import 'package:mockito/mockito.dart' as _i1;
-import 'package:mockito/src/dummies.dart' as _i8;
-import 'package:shared_preferences/shared_preferences.dart' as _i15;
+import 'package:mockito/src/dummies.dart' as _i6;
+import 'package:shared_preferences/shared_preferences.dart' as _i16;
 
 // ignore_for_file: type=lint
 // ignore_for_file: avoid_redundant_argument_values
@@ -55,6 +57,24 @@ class MockPersistenceService extends _i1.Mock implements _i4.PersistenceService 
             returnValueForMissingStub: false,
           )
           as bool);
+
+  @override
+  bool get remoteExplained =>
+      (super.noSuchMethod(
+            Invocation.getter(#remoteExplained),
+            returnValue: false,
+            returnValueForMissingStub: false,
+          )
+          as bool);
+
+  @override
+  int get historyLimit =>
+      (super.noSuchMethod(
+            Invocation.getter(#historyLimit),
+            returnValue: 0,
+            returnValueForMissingStub: 0,
+          )
+          as int);
 
   @override
   bool isPortableMode() =>
@@ -108,16 +128,76 @@ class MockPersistenceService extends _i1.Mock implements _i4.PersistenceService 
           as _i5.Future<void>);
 
   @override
-  List<_i6.ReceiveHistoryEntry> getReceiveHistory() =>
+  _i5.Future<void> acknowledgeRemote() =>
       (super.noSuchMethod(
-            Invocation.method(#getReceiveHistory, []),
-            returnValue: <_i6.ReceiveHistoryEntry>[],
-            returnValueForMissingStub: <_i6.ReceiveHistoryEntry>[],
+            Invocation.method(#acknowledgeRemote, []),
+            returnValue: _i5.Future<void>.value(),
+            returnValueForMissingStub: _i5.Future<void>.value(),
           )
-          as List<_i6.ReceiveHistoryEntry>);
+          as _i5.Future<void>);
 
   @override
-  _i5.Future<void> setReceiveHistory(List<_i6.ReceiveHistoryEntry>? entries) =>
+  _i5.Future<void> setHistoryLimit(int? count) =>
+      (super.noSuchMethod(
+            Invocation.method(#setHistoryLimit, [count]),
+            returnValue: _i5.Future<void>.value(),
+            returnValueForMissingStub: _i5.Future<void>.value(),
+          )
+          as _i5.Future<void>);
+
+  @override
+  bool skipSendConfirmation(String? line) =>
+      (super.noSuchMethod(
+            Invocation.method(#skipSendConfirmation, [line]),
+            returnValue: false,
+            returnValueForMissingStub: false,
+          )
+          as bool);
+
+  @override
+  _i5.Future<void> setSkipSendConfirmation(String? line, bool? enabled) =>
+      (super.noSuchMethod(
+            Invocation.method(#setSkipSendConfirmation, [line, enabled]),
+            returnValue: _i5.Future<void>.value(),
+            returnValueForMissingStub: _i5.Future<void>.value(),
+          )
+          as _i5.Future<void>);
+
+  @override
+  String remoteAlias(String? key) =>
+      (super.noSuchMethod(
+            Invocation.method(#remoteAlias, [key]),
+            returnValue: _i6.dummyValue<String>(
+              this,
+              Invocation.method(#remoteAlias, [key]),
+            ),
+            returnValueForMissingStub: _i6.dummyValue<String>(
+              this,
+              Invocation.method(#remoteAlias, [key]),
+            ),
+          )
+          as String);
+
+  @override
+  _i5.Future<void> setRemoteAlias(String? key, String? value) =>
+      (super.noSuchMethod(
+            Invocation.method(#setRemoteAlias, [key, value]),
+            returnValue: _i5.Future<void>.value(),
+            returnValueForMissingStub: _i5.Future<void>.value(),
+          )
+          as _i5.Future<void>);
+
+  @override
+  List<_i7.ReceiveHistoryEntry> getReceiveHistory() =>
+      (super.noSuchMethod(
+            Invocation.method(#getReceiveHistory, []),
+            returnValue: <_i7.ReceiveHistoryEntry>[],
+            returnValueForMissingStub: <_i7.ReceiveHistoryEntry>[],
+          )
+          as List<_i7.ReceiveHistoryEntry>);
+
+  @override
+  _i5.Future<void> setReceiveHistory(List<_i7.ReceiveHistoryEntry>? entries) =>
       (super.noSuchMethod(
             Invocation.method(#setReceiveHistory, [entries]),
             returnValue: _i5.Future<void>.value(),
@@ -126,16 +206,16 @@ class MockPersistenceService extends _i1.Mock implements _i4.PersistenceService 
           as _i5.Future<void>);
 
   @override
-  List<_i7.FavoriteDevice> getFavorites() =>
+  List<_i8.FavoriteDevice> getFavorites() =>
       (super.noSuchMethod(
             Invocation.method(#getFavorites, []),
-            returnValue: <_i7.FavoriteDevice>[],
-            returnValueForMissingStub: <_i7.FavoriteDevice>[],
+            returnValue: <_i8.FavoriteDevice>[],
+            returnValueForMissingStub: <_i8.FavoriteDevice>[],
           )
-          as List<_i7.FavoriteDevice>);
+          as List<_i8.FavoriteDevice>);
 
   @override
-  _i5.Future<void> setFavorites(List<_i7.FavoriteDevice>? entries) =>
+  _i5.Future<void> setFavorites(List<_i8.FavoriteDevice>? entries) =>
       (super.noSuchMethod(
             Invocation.method(#setFavorites, [entries]),
             returnValue: _i5.Future<void>.value(),
@@ -147,11 +227,11 @@ class MockPersistenceService extends _i1.Mock implements _i4.PersistenceService 
   String getShowToken() =>
       (super.noSuchMethod(
             Invocation.method(#getShowToken, []),
-            returnValue: _i8.dummyValue<String>(
+            returnValue: _i6.dummyValue<String>(
               this,
               Invocation.method(#getShowToken, []),
             ),
-            returnValueForMissingStub: _i8.dummyValue<String>(
+            returnValueForMissingStub: _i6.dummyValue<String>(
               this,
               Invocation.method(#getShowToken, []),
             ),
@@ -162,11 +242,11 @@ class MockPersistenceService extends _i1.Mock implements _i4.PersistenceService 
   String getAlias() =>
       (super.noSuchMethod(
             Invocation.method(#getAlias, []),
-            returnValue: _i8.dummyValue<String>(
+            returnValue: _i6.dummyValue<String>(
               this,
               Invocation.method(#getAlias, []),
             ),
-            returnValueForMissingStub: _i8.dummyValue<String>(
+            returnValueForMissingStub: _i6.dummyValue<String>(
               this,
               Invocation.method(#getAlias, []),
             ),
@@ -387,11 +467,11 @@ class MockPersistenceService extends _i1.Mock implements _i4.PersistenceService 
   String getMulticastGroup() =>
       (super.noSuchMethod(
             Invocation.method(#getMulticastGroup, []),
-            returnValue: _i8.dummyValue<String>(
+            returnValue: _i6.dummyValue<String>(
               this,
               Invocation.method(#getMulticastGroup, []),
             ),
-            returnValueForMissingStub: _i8.dummyValue<String>(
+            returnValueForMissingStub: _i6.dummyValue<String>(
               this,
               Invocation.method(#getMulticastGroup, []),
             ),
@@ -489,6 +569,105 @@ class MockPersistenceService extends _i1.Mock implements _i4.PersistenceService 
           as _i5.Future<void>);
 
   @override
+  bool isQuickSaveBluetooth() =>
+      (super.noSuchMethod(
+            Invocation.method(#isQuickSaveBluetooth, []),
+            returnValue: false,
+            returnValueForMissingStub: false,
+          )
+          as bool);
+
+  @override
+  _i5.Future<void> setQuickSaveBluetooth(bool? value) =>
+      (super.noSuchMethod(
+            Invocation.method(#setQuickSaveBluetooth, [value]),
+            returnValue: _i5.Future<void>.value(),
+            returnValueForMissingStub: _i5.Future<void>.value(),
+          )
+          as _i5.Future<void>);
+
+  @override
+  bool isRealtimeAutoCopy() =>
+      (super.noSuchMethod(
+            Invocation.method(#isRealtimeAutoCopy, []),
+            returnValue: false,
+            returnValueForMissingStub: false,
+          )
+          as bool);
+
+  @override
+  _i5.Future<void> setRealtimeAutoCopy(bool? value) =>
+      (super.noSuchMethod(
+            Invocation.method(#setRealtimeAutoCopy, [value]),
+            returnValue: _i5.Future<void>.value(),
+            returnValueForMissingStub: _i5.Future<void>.value(),
+          )
+          as _i5.Future<void>);
+
+  @override
+  bool isRealtimeUseDefaultDir() =>
+      (super.noSuchMethod(
+            Invocation.method(#isRealtimeUseDefaultDir, []),
+            returnValue: false,
+            returnValueForMissingStub: false,
+          )
+          as bool);
+
+  @override
+  _i5.Future<void> setRealtimeUseDefaultDir(bool? value) =>
+      (super.noSuchMethod(
+            Invocation.method(#setRealtimeUseDefaultDir, [value]),
+            returnValue: _i5.Future<void>.value(),
+            returnValueForMissingStub: _i5.Future<void>.value(),
+          )
+          as _i5.Future<void>);
+
+  @override
+  _i5.Future<void> setRealtimeDefaultDir(String? dir) =>
+      (super.noSuchMethod(
+            Invocation.method(#setRealtimeDefaultDir, [dir]),
+            returnValue: _i5.Future<void>.value(),
+            returnValueForMissingStub: _i5.Future<void>.value(),
+          )
+          as _i5.Future<void>);
+
+  @override
+  bool isRealtimeEnterToSend() =>
+      (super.noSuchMethod(
+            Invocation.method(#isRealtimeEnterToSend, []),
+            returnValue: false,
+            returnValueForMissingStub: false,
+          )
+          as bool);
+
+  @override
+  _i5.Future<void> setRealtimeEnterToSend(bool? value) =>
+      (super.noSuchMethod(
+            Invocation.method(#setRealtimeEnterToSend, [value]),
+            returnValue: _i5.Future<void>.value(),
+            returnValueForMissingStub: _i5.Future<void>.value(),
+          )
+          as _i5.Future<void>);
+
+  @override
+  List<_i13.BtHistoryDevice> getBtHistory() =>
+      (super.noSuchMethod(
+            Invocation.method(#getBtHistory, []),
+            returnValue: <_i13.BtHistoryDevice>[],
+            returnValueForMissingStub: <_i13.BtHistoryDevice>[],
+          )
+          as List<_i13.BtHistoryDevice>);
+
+  @override
+  _i5.Future<void> setBtHistory(List<_i13.BtHistoryDevice>? entries) =>
+      (super.noSuchMethod(
+            Invocation.method(#setBtHistory, [entries]),
+            returnValue: _i5.Future<void>.value(),
+            returnValueForMissingStub: _i5.Future<void>.value(),
+          )
+          as _i5.Future<void>);
+
+  @override
   _i5.Future<void> setReceivePin(String? pin) =>
       (super.noSuchMethod(
             Invocation.method(#setReceivePin, [pin]),
@@ -510,6 +689,24 @@ class MockPersistenceService extends _i1.Mock implements _i4.PersistenceService 
   _i5.Future<void> setAutoFinish(bool? autoFinish) =>
       (super.noSuchMethod(
             Invocation.method(#setAutoFinish, [autoFinish]),
+            returnValue: _i5.Future<void>.value(),
+            returnValueForMissingStub: _i5.Future<void>.value(),
+          )
+          as _i5.Future<void>);
+
+  @override
+  bool isOpenFilePrompt() =>
+      (super.noSuchMethod(
+            Invocation.method(#isOpenFilePrompt, []),
+            returnValue: false,
+            returnValueForMissingStub: false,
+          )
+          as bool);
+
+  @override
+  _i5.Future<void> setOpenFilePrompt(bool? enabled) =>
+      (super.noSuchMethod(
+            Invocation.method(#setOpenFilePrompt, [enabled]),
             returnValue: _i5.Future<void>.value(),
             returnValueForMissingStub: _i5.Future<void>.value(),
           )
@@ -552,16 +749,16 @@ class MockPersistenceService extends _i1.Mock implements _i4.PersistenceService 
           as _i5.Future<void>);
 
   @override
-  _i13.SendMode getSendMode() =>
+  _i14.SendMode getSendMode() =>
       (super.noSuchMethod(
             Invocation.method(#getSendMode, []),
-            returnValue: _i13.SendMode.single,
-            returnValueForMissingStub: _i13.SendMode.single,
+            returnValue: _i14.SendMode.single,
+            returnValueForMissingStub: _i14.SendMode.single,
           )
-          as _i13.SendMode);
+          as _i14.SendMode);
 
   @override
-  _i5.Future<void> setSendMode(_i13.SendMode? mode) =>
+  _i5.Future<void> setSendMode(_i14.SendMode? mode) =>
       (super.noSuchMethod(
             Invocation.method(#setSendMode, [mode]),
             returnValue: _i5.Future<void>.value(),
@@ -642,7 +839,7 @@ class MockPersistenceService extends _i1.Mock implements _i4.PersistenceService 
           as bool);
 
   @override
-  _i5.Future<void> setDeviceType(_i14.DeviceType? deviceType) =>
+  _i5.Future<void> setDeviceType(_i15.DeviceType? deviceType) =>
       (super.noSuchMethod(
             Invocation.method(#setDeviceType, [deviceType]),
             returnValue: _i5.Future<void>.value(),
@@ -681,7 +878,7 @@ class MockPersistenceService extends _i1.Mock implements _i4.PersistenceService 
 /// A class which mocks [SharedPreferences].
 ///
 /// See the documentation for Mockito's code generation for more information.
-class MockSharedPreferences extends _i1.Mock implements _i15.SharedPreferences {
+class MockSharedPreferences extends _i1.Mock implements _i16.SharedPreferences {
   @override
   Set<String> getKeys() =>
       (super.noSuchMethod(

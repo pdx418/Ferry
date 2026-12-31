@@ -860,6 +860,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferry_remote"
+version = "0.6.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "futures-util",
+ "hex",
+ "hkdf",
+ "jni",
+ "mqttbytes",
+ "nix 0.26.4",
+ "rand 0.8.7",
+ "reqwest",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tokio-util",
+ "url",
+ "webpki-roots 1.0.9",
+ "webrtc",
+ "zeroize",
+]
+
+[[package]]
 name = "ff"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1681,6 +1712,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mqttbytes"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7bd39d24e28e1544d74ff5746e322a477e52353c8ba7adcaa83d2e760752853"
+dependencies = [
+ "bytes",
+]
+
+[[package]]
 name = "nix"
 version = "0.26.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2071,6 +2111,7 @@ version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "22f6172bdec972074665ed81ed53b71da00bfc44b65a753cfde883ec4c702a1a"
 dependencies = [
+ "libc",
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
 ]
@@ -2325,6 +2366,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "ferry_remote",
  "flutter_rust_bridge",
  "localsend",
  "tokio",

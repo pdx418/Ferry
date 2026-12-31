@@ -38,7 +38,9 @@ data class FerryPalette(
     val danger: Color,
     val dangerSoft: Color,
     val border: Color,
-)
+) {
+    val onAccent: Color get() = if (isDark) bg else Color.White
+}
 
 val FerryLightPalette = FerryPalette(
     isDark = false,
@@ -51,7 +53,7 @@ val FerryLightPalette = FerryPalette(
     onAccentSoft = Color(0xFF155641),
     text = Color(0xFF132820),
     text2 = Color(0xFF4A6359),
-    text3 = Color(0xFF839990),
+    text3 = Color(0xFF546E62),
     wifi = Color(0xFF1FA36E),
     wifiSoft = Color(0xFFDEF4E9),
     bt = Color(0xFF2C6E91),
@@ -72,7 +74,7 @@ val FerryDarkPalette = FerryPalette(
     onAccentSoft = Color(0xFF6AD2AD),
     text = Color(0xFFEDF4F0),
     text2 = Color(0xFF9BB1A7),
-    text3 = Color(0xFF647B71),
+    text3 = Color(0xFF90A79D),
     wifi = Color(0xFF34D399),
     wifiSoft = Color(0x2634D399),
     bt = Color(0xFF60A5FA),
@@ -93,7 +95,7 @@ object Ferry {
 private fun schemeFor(p: FerryPalette) = if (p.isDark) {
     darkColorScheme(
         primary = p.accent,
-        onPrimary = Color.White,
+        onPrimary = p.onAccent,
         primaryContainer = p.accentSoft,
         onPrimaryContainer = p.onAccentSoft,
         secondary = p.accent,
@@ -115,7 +117,7 @@ private fun schemeFor(p: FerryPalette) = if (p.isDark) {
 } else {
     lightColorScheme(
         primary = p.accent,
-        onPrimary = Color.White,
+        onPrimary = p.onAccent,
         primaryContainer = p.accentSoft,
         onPrimaryContainer = p.onAccentSoft,
         secondary = p.accent,

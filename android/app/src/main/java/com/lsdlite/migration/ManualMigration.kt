@@ -82,7 +82,7 @@ internal object ManualMigration {
         RealtimeStore.init(ctx)
         ReceiveHistory.load(ctx)
         val files = mutableListOf<File>()
-        val messages = RealtimeStore.messages.value.map { message ->
+        val messages = RealtimeStore.forHistory(RealtimeStore.messages.value).map { message ->
             val clean = message.copy(imagePath = null, targetKey = null, errorMessage = null)
             if (message.type == RealtimeType.TEXT) clean else {
                 val image = source(checkNotNull(message.imagePath), RealtimeStore.imagesDir(ctx))

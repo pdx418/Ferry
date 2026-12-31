@@ -69,6 +69,7 @@ fun RelayTab(
     onRemove: (StagedFile) -> Unit,
     onClear: () -> Unit,
     onBringToQueue: () -> Unit,
+    onSendOne: ((StagedFile) -> Unit)? = null,
 ) {
     val c = Ferry.colors
     Column(Modifier.fillMaxSize()) {
@@ -147,6 +148,7 @@ fun RelayTab(
                         name = s.displayName,
                         subtitle = humanSize(s.size),
                         onDelete = if (locked) null else ({ onRemove(s) }),
+                        onSend = if (locked) null else onSendOne?.let { send -> { send(s) } },
                     )
                 }
             }
@@ -173,6 +175,18 @@ fun RelayTab(
 // 「通道」Tab
 // ======================================================================
 
+// 局域网探测排除了蜂窝和虚拟网卡。没有局域网地址时，顶栏再看系统默认网络。
+internal val UiState.lanAddress: String?
+    get() = localIp.takeIf { it.isNotBlank() && it != "未联网" }
+
+internal val UiState.networkLabel: String
+    get() = lanAddress ?: when {
+        !remoteLocal.ready -> "暂无局域网地址"
+        !remote.online -> "未联网"
+        remote.mobile -> "移动或计费网络"
+        else -> "网络已连接"
+    }
+
 @Composable
 fun ChannelTab(
     state: UiState,
@@ -180,6 +194,7 @@ fun ChannelTab(
     onToggleBt: (Boolean) -> Unit,
     onDisconnectBt: () -> Unit,
     onRefreshBt: () -> Unit,
+    onHistory: () -> Unit = {},
 ) {
     val c = Ferry.colors
     val link = state.btLink
@@ -194,6 +209,25 @@ fun ChannelTab(
             .padding(top = 4.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        RemoteGroup("远程互传") {
+            val service = state.remote
+            SmallText("国内线路 · EMQX　" + when {
+                service.emqxHost.isBlank() -> "未配置"
+                service.emqxAvailable -> "已连接"
+                !service.enabled || service.emqxPaused -> "已暂停"
+                else -> "未连接"
+            })
+            SmallText((if (service.personal) "个人自建" else "国外线路 · Cloudflare") + "　" + when {
+                !service.deployed || service.emqxOnly -> "未配置"
+                service.cloudAvailable -> "已连接"
+                !service.enabled || service.cloudPaused -> "已暂停"
+                else -> "未连接"
+            })
+            SmallText("管理线路与绑定设备，请打开右上角「设置」。")
+        }
+        FerryCard(padding = 4.dp) {
+            RemoteRow(Icons.Outlined.Inbox, "接收历史", "打开、分享或移除已接收的记录", onTap = onHistory)
+        }
         Text(
             "接收通道",
             color = c.text3,
@@ -207,7 +241,8 @@ fun ChannelTab(
                 tint = c.wifi,
                 tintBg = c.wifiSoft,
                 title = "局域网接收",
-                subtitle = (if (state.receiving) "接收中 · " else "已关闭 · ") + "本机 " + state.localIp.ifBlank { "未联网" },
+                subtitle = (if (state.receiving) "接收中 · " else "已关闭 · ") +
+                    (state.lanAddress?.let { "本机 $it" } ?: "暂无局域网地址"),
                 monoSubtitle = true,
                 checked = state.receiving,
                 onChecked = onToggleReceive,

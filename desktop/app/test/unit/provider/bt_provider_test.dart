@@ -18,8 +18,8 @@ class _TestPersistence extends MockPersistenceService {
   List<BtHistoryDevice> getBtHistory() => List.of(stored);
 
   @override
-  Future<void> setBtHistory(List<BtHistoryDevice> entries) async {
-    stored = List.of(entries);
+  Future<void> setBtHistory(List<BtHistoryDevice>? entries) async {
+    stored = List.of(entries!);
   }
 }
 
@@ -54,8 +54,7 @@ class _FakeBtLink implements rust_bt.RsBtLink {
   Stream<rust_bt.RsBtProgress> receive({required rust_bt.RsBtOffer offer, required String saveDir}) => received;
 
   @override
-  Stream<rust_bt.RsBtProgress> send({required List<rust_bt.RsBtSendItem> items, required String alias}) =>
-      const Stream.empty();
+  Stream<rust_bt.RsBtProgress> send({required List<rust_bt.RsBtSendItem> items, required String alias}) => const Stream.empty();
 
   @override
   Future<void> sendAccept({required bool accepted, required String reason}) async {}
@@ -82,19 +81,29 @@ void main() {
     Stream<rust_bt.RsBtProgress> receive() async* {
       for (final direction in ['recv', 'saved']) {
         yield rust_bt.RsBtProgress(
-          direction: direction, fileName: 'folder/report(1).txt', currentIndex: 1, fileCount: 2,
-          doneBytes: BigInt.from(12), totalBytes: BigInt.from(24), fraction: 0.5,
+          direction: direction,
+          fileName: 'folder/report(1).txt',
+          currentIndex: 1,
+          fileCount: 2,
+          doneBytes: BigInt.from(12),
+          totalBytes: BigInt.from(24),
+          fraction: 0.5,
         );
       }
       throw StateError('storage full');
     }
+
     link.received = receive();
-    await ctrl.notifier.acceptAndReceive(rust_bt.RsBtOffer(
-      alias: 'phone',
-      files: [for (final id in ['1', '2']) rust_bt.RsBtFile(id: id, name: 'report.txt', size: BigInt.from(12))],
-      totalBytes: BigInt.from(24),
-      fileCount: 2,
-    ));
+    await ctrl.notifier.acceptAndReceive(
+      rust_bt.RsBtOffer(
+        alias: 'phone',
+        files: [
+          for (final id in ['1', '2']) rust_bt.RsBtFile(id: id, name: 'report.txt', size: BigInt.from(12)),
+        ],
+        totalBytes: BigInt.from(24),
+        fileCount: 2,
+      ),
+    );
     final entry = entries.single;
     expect(entry.path, 'folder/report(1).txt');
     expect(entry.fileName, 'report(1).txt');

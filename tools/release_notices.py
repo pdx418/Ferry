@@ -1,4 +1,5 @@
 """Build redistributable notices from the locked dependencies already used by this build."""
+import argparse
 import csv
 from hashlib import sha256
 import json
@@ -14,6 +15,12 @@ DESKTOP = ROOT / "desktop"
 WIN = DESKTOP / "app/build/windows/x64"
 BUILD_TOOL = WIN / "plugins/rust_lib_localsend_app/cargokit_build/tool"
 RELEASE = WIN / "runner/Release"
+ANDROID_TARGETS = {
+    "arm64-v8a": "aarch64-linux-android",
+    "armeabi-v7a": "armv7-linux-androideabi",
+    "x86_64": "x86_64-linux-android",
+}
+ANDROID_TEXTS = ("COMPONENTS.tsv", "LICENSE-TEXTS.txt")
 
 
 def require(ok, message):
@@ -64,13 +71,17 @@ def license_files(root, recursive=False):
 
 class Notices:
     """Index each original attribution. Store identical legal texts only once."""
-    def __init__(self):
+    def __init__(self, *, tracked=False):
         self.index = []
         self.texts = {}
         self.mpl = set()
+        self.tracked = tracked
 
     def add(self, component, source, filename, text):
         text = text.replace("\r\n", "\n").replace("\r", "\n")
+        if self.tracked:
+            # Keep checked-in legal texts free of end-of-line whitespace before hashing.
+            text = re.sub(r"[ \t]+$", "", text, flags=re.M)
         require(text.strip() and "\x00" not in text, f"Empty or binary notice: {component}/{filename}")
         key = sha256(text.encode("utf-8")).hexdigest()
         self.index.append("\t".join([component, source, filename, key]))
@@ -82,6 +93,9 @@ class Notices:
 
     def assets(self):
         body = "".join(f"\n--- {key} ---\n{self.texts[key]}\n" for key in sorted(self.texts))
+        if self.tracked:
+            # The extra separator belongs between entries. Keep the final text's own LF.
+            body = body.removesuffix("\n")
         return {
             "COMPONENTS.tsv": "Component\tSource\tFile\tText SHA-256 (UTF-8 LF)\n" +
                               "\n".join(sorted(self.index)) + "\n",
@@ -114,18 +128,50 @@ def collect_dart(notices, root, table):
     return paths
 
 
-def collect_rust(notices, dart):
+def rust_packages(target):
     metadata = subprocess.check_output(
         ["cargo", "metadata", "--format-version", "1", "--locked", "--offline",
-         "--filter-platform", "x86_64-pc-windows-msvc"], cwd=DESKTOP
+         "--filter-platform", target], cwd=DESKTOP
     )
-    packages = {(p["name"], p["version"]): p for p in json.loads(metadata)["packages"] if p["source"]}
-    rows = inventory("rust-windows")
-    require(set(packages) == {(n, v) for n, v, *_ in rows}, "Review licenses/rust-windows.tsv against Cargo")
+    external = [p for p in json.loads(metadata)["packages"] if p["source"]]
+    packages = {(p["name"], p["version"]): p for p in external}
+    require(len(packages) == len(external), "Review crates with competing sources")
+    return packages
+
+
+def android_packages():
+    # Workspace metadata alone also contains the desktop plugin, even when targeting Android.
+    packages = {}
+    for target in ANDROID_TARGETS.values():
+        available = rust_packages(target)
+        tree = subprocess.check_output(
+            ["cargo", "tree", "--locked", "--offline", "-p", "ferry_remote", "--target", target,
+             "--prefix", "none", "--edges", "normal,no-proc-macro"], cwd=DESKTOP, encoding="utf-8"
+        ).splitlines()
+        require(len(tree) > 1 and tree[0].startswith("ferry_remote v"), f"Missing Android root: {target}")
+        for line in tree[1:]:
+            match = re.fullmatch(r"([\w-]+) v([\w.+-]+)(?: \(\*\))?", line)
+            require(match and match.groups() in available, f"Review Android dependency: {line}")
+            key = match.groups()
+            packages[key] = available[key]
+    return packages
+
+
+def collect_rust(notices, dart=None, *, android=False):
+    table = "rust-android" if android else "rust-windows"
+    packages = android_packages() if android else rust_packages("x86_64-pc-windows-msvc")
+    rows = inventory(table)
+    require(len(packages) == len(rows) and set(packages) == {(n, v) for n, v, *_ in rows},
+            f"Review licenses/{table}.tsv against Cargo")
     for name, version, terms, evidence, url in rows:
         item = packages[name, version]
-        if evidence == "Cargo.toml":
-            require(item["license"] == terms, f"Rust license changed: {name} {version}")
+        require(item["source"] == "registry+https://github.com/rust-lang/crates.io-index"
+                and url == f"https://crates.io/crates/{name}/{version}", f"Rust source changed: {name} {version}")
+        require((evidence == "Cargo.toml" and item["license"] == terms) or
+                (name, version, terms, evidence) == ("allo-isolate", "0.1.27", "Apache-2.0", "LICENSE"),
+                f"Rust license changed: {name} {version}")
+        if android:
+            url = f"https://static.crates.io/crates/{name}/{name}-{version}.crate"
         folder = Path(item["manifest_path"]).parent
         component = f"Rust/{name} {version}"
         files = list(license_files(folder, recursive=True))
@@ -133,14 +179,40 @@ def collect_rust(notices, dart):
             notices.file(component, url, folder, path)
         if not any(p.parent == folder or p.parent == folder / "LICENSES" for p in files):
             # Some crates omit the workspace license. Do not infer coverage from a vendored subfolder.
-            if name in {"flutter_rust_bridge", "flutter_rust_bridge_macros"} and terms == "MIT":
+            if not android and name in {"flutter_rust_bridge", "flutter_rust_bridge_macros"} and terms == "MIT":
                 require(version == locked(DESKTOP)["flutter_rust_bridge"][1], "Review bridge versions")
                 notices.file(component, url, dart["flutter_rust_bridge"], dart["flutter_rust_bridge"] / "LICENSE")
-            elif name in {"asn1-rs-impl", "dart-sys", "webrtc", "yasna"} and terms in {
-                    "MIT OR Apache-2.0", "MIT/Apache-2.0"}:
+            elif (name, version, terms) == ("mqttbytes", "0.6.0", "Apache-2.0"):
+                # This crate declares Apache-2.0 but omits the workspace's license file.
+                notices.file(component, url, ROOT, ROOT / "LICENSE")
+            elif name in {"asn1-rs-impl", "dart-sys", "jni", "rustls-platform-verifier-android",
+                          "webrtc", "yasna"} and terms in {"MIT OR Apache-2.0", "MIT/Apache-2.0"}:
                 notices.file(component + " (Apache-2.0 option)", url, ROOT, ROOT / "LICENSE")
             else:
                 raise ValueError(f"Missing reviewed license text: {component}")
+
+
+def android_assets():
+    notices = Notices(tracked=True)
+    collect_rust(notices, android=True)
+    for artifact, version, terms, _, source in inventory("android"):
+        require(terms == "Apache-2.0", f"Review Android license for {artifact}")
+        notices.file(f"Android/{artifact} {version} (Apache-2.0)", source, ROOT, ROOT / "LICENSE")
+    assets = notices.assets()
+    return {name: assets[name].encode("utf-8") for name in ANDROID_TEXTS}
+
+
+def check_android(*, write=False):
+    directory = ROOT / "licenses/android"
+    assets = android_assets()
+    if write:
+        directory.mkdir(exist_ok=True)
+    for name, data in assets.items():
+        path = directory / name
+        if write:
+            path.write_bytes(data)
+        require(path.read_bytes() == data, f"Missing or stale Android license text: {name}")
+
 
 def collect_assets(notices, dart, release):
     sdk = dart["flutter"].parents[1]
@@ -191,4 +263,13 @@ def collect():
 
 
 if __name__ == "__main__":
-    collect()
+    parser = argparse.ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--android", action="store_true", help="Compare checked-in Android credits with Cargo.")
+    action.add_argument("--write-android", action="store_true", help="Refresh the two reviewed Android assets.")
+    args = parser.parse_args()
+    if args.android or args.write_android:
+        check_android(write=args.write_android)
+        print("Android notices verified.")
+    else:
+        collect()

@@ -1,0 +1,50 @@
+:root {
+  --bg: #f2f5f3; --card: #fcfdfc; --ink: #132820; --muted: #49645a;
+  --green: #1d6a52; --on: #fff; --accent: #145a44; --pale: #dceee5;
+  --border: #dce5df; --danger: #a13034; --warning: #faeae9;
+  font: 15px/1.5 "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  color: var(--ink); background: var(--bg); font-variant-numeric: tabular-nums;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111915; --card: #1a2621; --ink: #edf5f1; --muted: #b2c9be;
+    --green: #62ce9f; --on: #0d3324; --accent: #8ce1b8; --pale: #244937;
+    --border: #34473d; --danger: #ffaaaa; --warning: #452528;
+  }
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; min-height: 100dvh; display: grid; place-items: center }
+main { width: min(100%, 490px); min-width: 0; padding: clamp(14px, 4vw, 24px); overflow-wrap: anywhere }
+header, .tag, #file, .row { display: flex; align-items: center; gap: 10px }
+header { justify-content: center; font-weight: 680; font-size: 22px; margin: 1rem 0 1.4rem }
+article { border: 1px solid var(--border); border-radius: 22px; background: var(--card); overflow: hidden; box-shadow: 0 16px 65px #0a352611 }
+section { padding: clamp(18px, 5vw, 28px) }
+.hero { text-align: center; padding-bottom: 2px }
+.tag { display: inline-flex; gap: 6px; padding: 5px 12px; border-radius: 30px; color: var(--accent); background: var(--pale); font-size: 13px; font-weight: 600 }
+h1 { font-size: clamp(21px, 5vw, 26px); margin: 16px 0 5px; line-height: 1.3 }
+h1, bdi, button, label, strong, a { font-weight: 620 }
+p { margin: 0; color: var(--muted); font-size: 14px }
+svg { width: 17px; height: 17px; flex-shrink: 0; stroke-width: 1.8; stroke: currentColor; fill: none; stroke-linecap: round; stroke-linejoin: round }
+.stack { display: flex; flex-direction: column; gap: 15px }
+.row { flex-wrap: wrap; justify-content: space-between; font-size: 13px }
+#file { gap: 14px; border: 1px solid var(--border); border-radius: 14px; padding: 14px }
+#file svg { background: var(--pale); color: var(--accent); width: 43px; height: 43px; border-radius: 12px; padding: 10px }
+small, footer { display: block; color: var(--muted); font-size: 13px }
+#size { margin-top: 2px }
+footer { text-align: center; margin: 1.3rem 0 }
+label { margin-bottom: -8px; font-size: 14px }
+button, input, a { display: block; width: 100%; padding: 12px 16px; font: inherit; border: none; border-radius: 12px; min-height: 46px }
+input { color: var(--ink); border: 1px solid var(--border); font-size: 16px; background: var(--bg) }
+button, a { background: var(--green); color: var(--on); font-weight: 600; cursor: pointer; text-decoration: none; text-align: center; touch-action: manipulation }
+button:disabled { cursor: default; opacity: .6 }
+button:hover:not(:disabled), a:hover { filter: brightness(.94) }
+:focus-visible { outline: 3px solid var(--green); outline-offset: 3px }
+#controls button { flex: 1 0 8em }
+.secondary { color: var(--accent); background: var(--pale) }
+.danger, #error { color: var(--danger); background: var(--warning) }
+#error { border-radius: 12px; padding: 12px 14px; font-size: 14px }
+progress { display: block; width: 100%; height: 8px; margin-top: 9px; accent-color: var(--green); border: 0; border-radius: 8px; overflow: hidden; background: var(--pale) }
+progress::-webkit-progress-bar { background: var(--pale) }
+progress::-webkit-progress-value { background: var(--green) }
+progress::-moz-progress-bar { background: var(--green) }

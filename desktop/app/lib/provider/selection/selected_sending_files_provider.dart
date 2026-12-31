@@ -9,6 +9,7 @@ import 'package:localsend_app/util/native/cache_helper.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart' as android_channel;
 import 'package:localsend_app/util/native/cross_file_converters.dart';
 import 'package:localsend_app/util/native/directories.dart';
+import 'package:localsend_app/util/remote_privacy.dart';
 import 'package:localsend_app/util/send_ignore.dart';
 import 'package:localsend_isolates/model/file_type.dart';
 import 'package:localsend_isolates/rust/api/metadata.dart';
@@ -40,13 +41,16 @@ class AddMessageAction extends ReduxAction<SelectedSendingFilesNotifier, List<Cr
   AddMessageAction({
     required this.message,
     this.index,
+    this.clipboard = true,
   });
+
+  final bool clipboard;
 
   @override
   List<CrossFile> reduce() {
     final List<int> bytes = utf8.encode(message);
     final file = CrossFile(
-      name: ferryClipboardFileName,
+      name: clipboard ? ferryClipboardFileName : '文字消息.txt',
       fileType: FileType.text,
       size: bytes.length,
       thumbnail: null,
@@ -77,8 +81,9 @@ class UpdateMessageAction extends ReduxAction<SelectedSendingFilesNotifier, List
 
   @override
   List<CrossFile> reduce() {
+    final clipboard = state[index].name == ferryClipboardFileName;
     dispatch(RemoveSelectedFileAction(index));
-    dispatch(AddMessageAction(message: message, index: index));
+    dispatch(AddMessageAction(message: message, index: index, clipboard: clipboard));
     return state;
   }
 }
@@ -92,7 +97,7 @@ class AddMarkdownFileAction extends AsyncReduxAction<SelectedSendingFilesNotifie
   @override
   Future<List<CrossFile>> reduce() async {
     final body = text.trim();
-    if (body.isEmpty) return state;
+    if (body.isEmpty || hasPrivateFerryText(body)) return state;
 
     final dir = Directory(p.join(await getCacheDirectory(), 'text-share'));
     await dir.create(recursive: true);
@@ -201,7 +206,7 @@ class AddDirectoryAction extends AsyncReduxAction<SelectedSendingFilesNotifier, 
     final newFiles = <CrossFile>[];
     final directoryName = p.basename(directoryPath);
     final sendIgnore = SendIgnore();
-    await for (final entity in Directory(directoryPath).list(recursive: true)) {
+    await for (final entity in Directory(directoryPath).list(recursive: true, followLinks: false)) {
       if (entity is File) {
         final innerRelative = p.relative(entity.path, from: directoryPath).replaceAll('\\', '/');
         final relative = '$directoryName/$innerRelative';

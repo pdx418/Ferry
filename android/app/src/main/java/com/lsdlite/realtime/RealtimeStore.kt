@@ -40,6 +40,19 @@ enum class RealtimeType { TEXT, IMAGE }
 @Serializable
 enum class RealtimeDirection { OUTGOING, INCOMING }
 
+/** 与电脑端共用相同匹配范围。只拦明确的凭证、邀请码或带密钥的分享地址。 */
+internal object PrivateText {
+    private val pattern = Regex(
+        "cf[au]t_[A-Za-z0-9_-]+|ferry://join(?:[/?#]|\\s|$)|/s/[A-Za-z0-9_-]{22}#[A-Za-z0-9_-]+",
+        RegexOption.IGNORE_CASE,
+    )
+    const val CLIP_HINT = "检测到部署凭证、邀请码或私人链接，已停止快捷导入。"
+    const val QUEUE_HINT = "私密内容不能暂存或自动发送。请选择在线设备，手动确认发送。"
+    const val HIDDEN_PREVIEW = "收到私密内容，打开 Ferry 查看"
+    fun detected(text: String) = pattern.containsMatchIn(text)
+    fun display(text: String, hidden: String) = if (detected(text)) hidden else text
+}
+
 @Immutable
 @Serializable
 data class RealtimeMessage(
@@ -87,6 +100,26 @@ object RealtimeStore {
     private var appContext: Context? = null
     private var initialized = false
     private val viewers = mutableMapOf<Any, (RealtimeMessage) -> Boolean>()
+    private val sensitiveWindows = mutableSetOf<Any>()
+
+    /** 允许当前会话主动复制。明文历史和迁移包不保存敏感正文或配文。 */
+    internal fun forHistory(messages: List<RealtimeMessage>): List<RealtimeMessage> = messages.mapNotNull { original ->
+        val message = if (PrivateText.detected(original.errorMessage.orEmpty())) original.copy(errorMessage = null) else original
+        when {
+            !PrivateText.detected(message.text) -> message
+            message.type == RealtimeType.IMAGE -> message.copy(text = "")
+            else -> null
+        }
+    }
+
+    internal fun protectClipboard(owner: Any, active: Boolean) {
+        synchronized(lock) {
+            if (active) sensitiveWindows.add(owner) else sensitiveWindows.remove(owner)
+        }
+    }
+
+    internal fun mayAutoCopy(text: String) =
+        synchronized(lock) { sensitiveWindows.isEmpty() } && !PrivateText.detected(text)
     private val unreadIds = mutableSetOf<String>()
 
     private data class CachedThumb(val bitmap: ImageBitmap, val sizeKb: Int)
@@ -359,6 +392,43 @@ object RealtimeStore {
 
     private fun append(msg: RealtimeMessage) = updateHistory { it + msg }
 
+    /** 远程接收回执会释放引擎的临时副本。先与其他历史写入排队落盘，再允许回执。 */
+    @WorkerThread
+    internal fun commitRemote(ctx: Context, msg: RealtimeMessage, existingOnly: Boolean = false) {
+        init(ctx)
+        val dropped = mutableListOf<String>()
+        val notify = ioExecutor.submit<Boolean> {
+            synchronized(lock) {
+                val before = _messages.value
+                val previous = before.firstOrNull { it.id == msg.id }
+                if (existingOnly && previous == null) return@synchronized false
+                if (previous != null && !previous.failed) return@synchronized false
+                val merged = if (previous == null) before + msg else before.map {
+                    if (it.id == msg.id) msg.copy(starred = it.starred, timestampMs = it.timestampMs) else it
+                }
+                val next = retainLatest(merged)
+                persist(ctx, next)
+                pendingSnapshot.set(null)
+                _messages.value = next
+                if (before.size >= MAX_ENTRIES) {
+                    val retained = next.mapTo(hashSetOf()) { it.id }
+                    before.filterNot { it.id in retained }.mapNotNullTo(dropped) { it.imagePath }
+                    retainUnread(next)
+                }
+                val incoming = previous == null && msg.direction == RealtimeDirection.INCOMING
+                if (incoming && viewers.values.none { it(msg) }) {
+                    unreadIds.add(msg.id)
+                    _unread.value = unreadIds.size
+                    _toast.value = msg
+                }
+                incoming
+            }
+        }.get()
+        evictThumbnailsFor(dropped)
+        dropped.forEach { path -> runCatching { File(path).delete() } }
+        if (notify) maybeAutoCopy(msg)
+    }
+
     private fun updateHistory(transform: (List<RealtimeMessage>) -> List<RealtimeMessage>) {
         val evictedPaths = mutableListOf<String>()
         val snapshot = synchronized(lock) {
@@ -379,9 +449,9 @@ object RealtimeStore {
 
     private fun maybeAutoCopy(msg: RealtimeMessage) {
         val ctx = appContext ?: return
-        if (!SettingsStore(ctx).realtimeAutoCopy) return
+        if (!SettingsStore(ctx).realtimeAutoCopy || !mayAutoCopy(msg.text)) return
         automaticCopies.launch {
-            if (SettingsStore(ctx).realtimeAutoCopy) writeClipboard(ctx, msg, verify = false)
+            if (SettingsStore(ctx).realtimeAutoCopy && mayAutoCopy(msg.text)) writeClipboard(ctx, msg, verify = false)
         }
     }
 
@@ -399,6 +469,11 @@ object RealtimeStore {
             RealtimeImageExport.clipboardImage(context, msg)
         } else {
             ClipData.newPlainText("Ferry", msg.text)
+        }
+        if (PrivateText.detected(msg.text)) {
+            clip.description.extras = android.os.PersistableBundle().apply {
+                putBoolean("android.content.extra.IS_SENSITIVE", true)
+            }
         }
         cm.setPrimaryClip(clip)
         // 只有用户在前台点复制时回读。后台自动复制不读取系统剪贴板。
@@ -425,7 +500,9 @@ object RealtimeStore {
         val raw = file.readText()
         if (raw.isBlank()) return emptyList()
         val list = LsJson.decodeFromString(ListSerializer(RealtimeMessage.serializer()), raw)
-        list.filter { m ->
+        val safe = forHistory(list)
+        if (safe != list) runCatching { persist(ctx, safe) }
+        safe.filter { m ->
             if (m.type == RealtimeType.IMAGE) m.imagePath != null && File(m.imagePath).exists()
             else m.text.isNotBlank()
         }.let(::retainLatest)
@@ -447,7 +524,7 @@ object RealtimeStore {
                 val current = _messages.value
                 val seen = current.mapTo(hashSetOf()) { it.id }
                 var free = MAX_ENTRIES - current.count { !it.starred }
-                val added = messages.sortedByDescending { it.timestampMs }.filter {
+                val added = forHistory(messages).sortedByDescending { it.timestampMs }.filter {
                     seen.add(it.id) && (it.starred || free-- > 0)
                 }
                 if (added.isEmpty()) return@synchronized 0
@@ -499,7 +576,7 @@ object RealtimeStore {
     private fun persist(ctx: Context, list: List<RealtimeMessage>) {
         val file = File(ctx.filesDir, HISTORY_FILE)
         val tmp = File(ctx.filesDir, "$HISTORY_FILE.tmp")
-        tmp.writeText(LsJson.encodeToString(ListSerializer(RealtimeMessage.serializer()), list))
+        tmp.writeText(LsJson.encodeToString(ListSerializer(RealtimeMessage.serializer()), forHistory(list)))
         Files.move(tmp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
     }
 }

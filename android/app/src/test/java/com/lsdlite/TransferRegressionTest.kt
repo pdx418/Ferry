@@ -11,6 +11,9 @@ import com.lsdlite.net.HttpTransport
 import com.lsdlite.net.LsException
 import com.lsdlite.receive.IncomingFile
 import com.lsdlite.receive.IncomingRequest
+import com.lsdlite.receive.ClipboardIncoming
+import com.lsdlite.receive.ReceiveService
+import com.lsdlite.realtime.PrivateText
 import com.lsdlite.receive.ReceiveBatch
 import com.lsdlite.receive.ReceiveServer
 import java.net.InetAddress
@@ -52,13 +55,17 @@ class TransferRegressionTest {
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val notifications = ctx.getSystemService(android.app.NotificationManager::class.java)
         val first = BtIncoming("first", "PC", listOf(BtFileEntry("1", "doc.txt", 7)))
-        val second = first.copy(sessionId = "next")
+        val second = first.copy(sessionId = "next", senderAlias = "cfat_hidden",
+            files = listOf(BtFileEntry("2", "ferry://join/example.test/secret", 5)))
         try {
             BtReceiveAction.show(ctx, first, 120_000L)
             BtReceiveAction.show(ctx, second, 120_000L)
             val entries = notifications.activeNotifications.associateBy { it.tag }
             val a = entries.getValue("first").notification
             val b = entries.getValue("next").notification
+            assertEquals("doc.txt", a.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString())
+            assertEquals("文件名已隐藏", b.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString())
+            assertFalse(b.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString().contains("cfat_hidden"))
             assertEquals(120_000L, a.timeoutAfter)
             assertEquals(listOf("拒绝", "接受"), a.actions.map { it.title.toString() })
             assertNotEquals(a.actions[0].actionIntent, a.actions[1].actionIntent)
@@ -69,6 +76,31 @@ class TransferRegressionTest {
         } finally {
             BtReceiveAction.dismiss(ctx, "first")
             BtReceiveAction.dismiss(ctx, "next")
+        }
+    }
+
+    @Test fun systemNotificationChecksEntireRealtimeMessageBeforeTruncationAndKeepsOrdinaryPreview() {
+        val service = org.robolectric.Robolectric.buildService(ReceiveService::class.java).create()
+        val app = service.get()
+        val manager = app.getSystemService(android.app.NotificationManager::class.java)
+        fun preview(message: String, channel: String = "Wi-Fi"): String {
+            val clip = ClipboardIncoming("id", "电脑", channel, message)
+            ReflectionHelpers.callInstanceMethod<Any?>(app, "postClipboard",
+                ReflectionHelpers.ClassParameter.from(ClipboardIncoming::class.java, clip))
+            val notification = manager.activeNotifications.single { it.id == 1003 }.notification
+            assertEquals("来自 电脑 的实时消息（${channel}）",
+                notification.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString())
+            return notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString()
+        }
+        try {
+            assertEquals("第一行 第二行", preview("  第一行\n 第二行  "))
+            assertEquals("普通".repeat(40), preview("普通".repeat(50)))
+            assertEquals(PrivateText.HIDDEN_PREVIEW, preview("a".repeat(77) + "cfut_test"))
+            assertEquals(PrivateText.HIDDEN_PREVIEW, preview("配文 ferry://join/test", "蓝牙"))
+            assertEquals(PrivateText.HIDDEN_PREVIEW, preview("https://example.test/s/" + "b".repeat(22) + "#key"))
+        } finally {
+            manager.cancel(1003)
+            service.destroy()
         }
     }
 

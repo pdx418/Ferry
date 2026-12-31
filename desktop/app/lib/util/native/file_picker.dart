@@ -14,6 +14,7 @@ import 'package:localsend_app/util/native/channel/android_channel.dart' as andro
 import 'package:localsend_app/util/native/cross_file_converters.dart';
 import 'package:localsend_app/util/native/pick_directory_path.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
+import 'package:localsend_app/util/remote_privacy.dart';
 import 'package:localsend_app/util/ui/asset_picker_translated_text_delegate.dart';
 import 'package:localsend_app/widget/dialogs/clipboard_send_dialog.dart';
 import 'package:localsend_app/widget/dialogs/loading_dialog.dart';
@@ -284,10 +285,16 @@ Future<void> _pickText(BuildContext context, Ref ref) async {
 }
 
 Future<void> _pickClipboard(BuildContext context, Ref ref) async {
+  if (ClipboardPrivacy.paused) return;
+  final epoch = ClipboardPrivacy.generation;
   final data = await Clipboard.getData(Clipboard.kTextPlain);
   final raw = data?.text;
   if (raw != null && raw.trim().isNotEmpty) {
     if (!context.mounted) return;
+    if (!ClipboardPrivacy.canSync(epoch, raw)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已跳过敏感剪贴板内容，未发送或保存')));
+      return;
+    }
     await ClipboardSendDialog.open(context: context, text: raw);
     return;
   }

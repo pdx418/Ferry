@@ -8,6 +8,7 @@ class WindowsNicRecord {
   final int ifType;
   final int operStatus;
   final List<String> ipv4s;
+  final List<String> ipv6s;
 
   const WindowsNicRecord({
     required this.name,
@@ -15,6 +16,7 @@ class WindowsNicRecord {
     required this.ifType,
     required this.operStatus,
     required this.ipv4s,
+    this.ipv6s = const [],
   });
 
   /// `IfOperStatusUp == 1`
@@ -26,7 +28,9 @@ class WindowsNicRecord {
 }
 
 // Win32 常量
+const int _afUnspec = 0;
 const int _afInet = 2;
+const int _afInet6 = 23;
 const int _errorSuccess = 0;
 const int _errorBufferOverflow = 111;
 const int _gaaFlagSkipAnycast = 0x0002;
@@ -139,7 +143,12 @@ String _readWideString(Pointer<Uint16> ptr) {
 /// 和 `Description`（识别 VPN 驱动）。
 ///
 /// 非 Windows 平台或调用失败时返回 `null`，调用方回退到标准 `NetworkInterface.list()`。
-List<WindowsNicRecord>? queryWindowsIpv4Adapters() {
+List<WindowsNicRecord>? queryWindowsIpv4Adapters() => _queryWindowsAdapters(_afInet);
+
+/// 直连还需要识别只有 IPv6 的虚拟网卡。局域网仍按原来的 IPv4 方式枚举。
+List<WindowsNicRecord>? queryWindowsDualStackAdapters() => _queryWindowsAdapters(_afUnspec);
+
+List<WindowsNicRecord>? _queryWindowsAdapters(int addressFamily) {
   if (!Platform.isWindows) return null;
 
   try {
@@ -168,7 +177,7 @@ List<WindowsNicRecord>? queryWindowsIpv4Adapters() {
         buf = heapAlloc(heap, _heapZeroMemory, bufSize);
         if (buf == nullptr) return null;
 
-        final rc = getAdaptersAddresses(_afInet, flags, nullptr, buf.cast<_IpAdapterAddresses>(), sizePtr);
+        final rc = getAdaptersAddresses(addressFamily, flags, nullptr, buf.cast<_IpAdapterAddresses>(), sizePtr);
         if (rc == _errorSuccess) {
           break;
         }
@@ -188,6 +197,7 @@ List<WindowsNicRecord>? queryWindowsIpv4Adapters() {
       while (current != nullptr) {
         final ref = current.ref;
         final ips = <String>[];
+        final ipv6s = <String>[];
         var unicast = ref.firstUnicastAddress;
         while (unicast != nullptr) {
           final sockPtr = unicast.ref.address.lpSockaddr;
@@ -196,12 +206,15 @@ List<WindowsNicRecord>? queryWindowsIpv4Adapters() {
             final family = sockPtr[0] | (sockPtr[1] << 8);
             if (family == _afInet) {
               ips.add('${sockPtr[4]}.${sockPtr[5]}.${sockPtr[6]}.${sockPtr[7]}');
+            } else if (family == _afInet6 && sockLen >= 28 && addressFamily == _afUnspec) {
+              // SOCKADDR_IN6.sin6_addr 紧跟端口和流标签，不包含作用域编号。
+              ipv6s.add(InternetAddress.fromRawAddress((sockPtr + 8).asTypedList(16)).address);
             }
           }
           unicast = unicast.ref.next;
         }
 
-        if (ips.isNotEmpty) {
+        if (ips.isNotEmpty || ipv6s.isNotEmpty) {
           records.add(
             WindowsNicRecord(
               name: _readWideString(ref.friendlyName),
@@ -209,6 +222,7 @@ List<WindowsNicRecord>? queryWindowsIpv4Adapters() {
               ifType: ref.ifType,
               operStatus: ref.operStatus,
               ipv4s: ips,
+              ipv6s: ipv6s,
             ),
           );
         }

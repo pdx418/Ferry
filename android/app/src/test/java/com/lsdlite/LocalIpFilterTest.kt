@@ -4,6 +4,8 @@ import com.lsdlite.model.Device
 import com.lsdlite.net.HttpTransport
 import com.lsdlite.receive.ReceiveServer
 import com.lsdlite.ui.SendTarget
+import com.lsdlite.ui.lanAddress
+import com.lsdlite.ui.networkLabel
 import com.lsdlite.ui.pickRealtimeTarget
 import com.lsdlite.ui.sortRealtimeTargets
 import org.junit.Assert.assertEquals
@@ -13,6 +15,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalIpFilterTest {
+
+    @Test
+    fun networkLabel_prefersHotspotAddressAndDistinguishesMobileFromOffline() {
+        val initial = UiState()
+        assertEquals("暂无局域网地址", initial.networkLabel)
+        val offline = initial.copy(localIp = "未联网", remoteLocal = initial.remoteLocal.copy(ready = true))
+        assertEquals("未联网", offline.networkLabel)
+        val online = offline.copy(remote = offline.remote.copy(online = true))
+        assertEquals("网络已连接", online.networkLabel)
+        val mobile = online.copy(remote = online.remote.copy(mobile = true))
+        assertNull(mobile.lanAddress)
+        assertEquals("移动或计费网络", mobile.networkLabel)
+        val hotspot = mobile.copy(localIp = "192.0.2.1")
+        assertEquals(hotspot.localIp, hotspot.networkLabel)
+        assertEquals(hotspot.localIp, hotspot.lanAddress)
+    }
 
     @Test
     fun selectPhysicalIpv4_filtersVpnTunAndPrefersWlan() {

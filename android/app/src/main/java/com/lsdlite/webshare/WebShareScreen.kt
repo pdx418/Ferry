@@ -7,15 +7,13 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -64,6 +62,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -76,6 +79,9 @@ import com.lsdlite.model.PickedFile
 import com.lsdlite.realtime.WechatPaste
 import com.lsdlite.ui.Ferry
 import com.lsdlite.ui.FerryCard
+import com.lsdlite.ui.ferryChoice
+import com.lsdlite.ui.ferrySlide
+import com.lsdlite.ui.ferryInk
 import com.lsdlite.ui.PillButton
 import com.lsdlite.ui.PillStyle
 import com.lsdlite.ui.PrimaryButton
@@ -373,52 +379,8 @@ fun WebShareScreen(
                 }
             } else if (urlWithPin != null) {
                 FerryCard {
-                    // 单一弹簧滑块分段切换（手机接收 / 电脑接收）
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(c.fill)
-                            .padding(4.dp),
-                    ) {
-                        val gap = 4.dp
-                        val segWidth = (maxWidth - gap) / 2f
-                        val slideX by animateDpAsState(
-                            targetValue = if (peerMode == PeerMode.Phone) 0.dp else segWidth + gap,
-                            animationSpec = spring(
-                                dampingRatio = 0.78f,
-                                stiffness = Spring.StiffnessMedium,
-                            ),
-                            label = "webShareModeSlide",
-                        )
-                        Box(
-                            modifier = Modifier
-                                .offset(x = slideX)
-                                .width(segWidth)
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(c.surface),
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth().height(36.dp),
-                            horizontalArrangement = Arrangement.spacedBy(gap),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            SegmentChip(
-                                label = "手机接收（双二维码）",
-                                icon = Icons.Outlined.PhoneAndroid,
-                                selected = peerMode == PeerMode.Phone,
-                                onClick = { peerMode = PeerMode.Phone },
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                            )
-                            SegmentChip(
-                                label = "电脑接收（大字直连）",
-                                icon = Icons.Outlined.LaptopWindows,
-                                selected = peerMode == PeerMode.Pc,
-                                onClick = { peerMode = PeerMode.Pc },
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                            )
-                        }
+                    WebSharePeerPicker(pc = peerMode == PeerMode.Pc) { pc ->
+                        peerMode = if (pc) PeerMode.Pc else PeerMode.Phone
                     }
 
                     Spacer(Modifier.height(14.dp))
@@ -626,21 +588,83 @@ fun WebShareScreen(
     }
 }
 
+/** This control can be exercised without creating a hotspot. */
+@Composable
+internal fun WebSharePeerPicker(pc: Boolean, onChanged: (Boolean) -> Unit) {
+    val c = Ferry.colors
+    // 单一弹簧滑块分段切换（手机接收 / 电脑接收）
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectableGroup()
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.fill)
+            .padding(4.dp),
+    ) {
+        val gap = 4.dp
+        val segWidth = ((maxWidth - gap) / 2f).coerceAtLeast(0.dp)
+        // Both labels have a four-character title and a four-character detail.
+        // Let the button and its indicator grow together on small screens.
+        val density = LocalDensity.current
+        val wrap = segWidth < 34.dp + with(density) { 120.sp.toDp() }
+        val height = maxOf(36.dp, with(density) { (if (wrap) 30.sp else 15.sp).toDp() } + 10.dp)
+        val slideX by ferrySlide(
+            targetValue = if (!pc) 0.dp else segWidth + gap,
+            animationSpec = spring(
+                dampingRatio = 0.78f,
+                stiffness = Spring.StiffnessMedium,
+            ),
+            label = "webShareModeSlide",
+        )
+        Box(
+            modifier = Modifier
+                .offset(x = slideX.coerceIn(0.dp, segWidth + gap))
+                .width(segWidth)
+                .height(height)
+                .clip(RoundedCornerShape(9.dp))
+                .background(c.surface),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().height(height),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SegmentChip(
+                label = "手机接收（双二维码）",
+                icon = Icons.Outlined.PhoneAndroid,
+                selected = !pc,
+                wrap = wrap,
+                onClick = { onChanged(false) },
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+            SegmentChip(
+                label = "电脑接收（大字直连）",
+                icon = Icons.Outlined.LaptopWindows,
+                selected = pc,
+                wrap = wrap,
+                onClick = { onChanged(true) },
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+        }
+    }
+}
+
 @Composable
 private fun SegmentChip(
     label: String,
+    wrap: Boolean,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = Ferry.colors
-    val iconColor by animateColorAsState(
+    val iconColor by ferryInk(
         targetValue = if (selected) c.accent else c.text2,
         animationSpec = tween(160),
         label = "segIconColor",
     )
-    val textColor by animateColorAsState(
+    val textColor by ferryInk(
         targetValue = if (selected) c.text else c.text2,
         animationSpec = tween(160),
         label = "segTextColor",
@@ -648,11 +672,7 @@ private fun SegmentChip(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(9.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            )
+            .ferryChoice(selected, RoundedCornerShape(9.dp), onClick = onClick)
             .padding(horizontal = 6.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -660,11 +680,14 @@ private fun SegmentChip(
         Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(5.dp))
         Text(
-            text = label,
+            text = if (wrap) label.substringBefore('（') + "\n" + label.substringAfter('（').removeSuffix("）") else label,
+            modifier = Modifier.clearAndSetSemantics { text = AnnotatedString(label) },
             color = textColor,
+            textAlign = TextAlign.Center,
+            lineHeight = 15.sp,
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1,
+            maxLines = if (wrap) 2 else 1,
             overflow = TextOverflow.Ellipsis,
         )
     }

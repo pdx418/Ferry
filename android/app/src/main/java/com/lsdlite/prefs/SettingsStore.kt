@@ -2,6 +2,7 @@ package com.lsdlite.prefs
 
 import android.content.Context
 import android.os.Build
+import androidx.core.content.edit
 import com.lsdlite.model.Favorite
 import com.lsdlite.protocol.Proto
 import android.os.Environment
@@ -27,7 +28,42 @@ class SettingsStore(context: Context) {
     /** 收到别人的发送请求时，不经确认直接接受。 */
     var autoAccept: Boolean
         get() = sp.getBoolean(KEY_AUTO_ACCEPT, false)
-        set(value) = sp.edit().putBoolean(KEY_AUTO_ACCEPT, value).apply()
+        set(value) = sp.edit {
+            // Keep the old Bluetooth value when the first independent LAN change is made.
+            if (!sp.contains("btReceive25")) putBoolean("btReceive25", autoAccept)
+            putBoolean(KEY_AUTO_ACCEPT, value)
+        }
+
+    var bluetoothAccept: Boolean
+        get() = sp.getBoolean("btReceive25", autoAccept)
+        set(value) = sp.edit { putBoolean("btReceive25", value) }
+
+    fun directSend(line: String) = sp.getBoolean("send25.$line", false)
+    fun setDirectSend(line: String, enabled: Boolean) = sp.edit { putBoolean("send25.$line", enabled) }
+    fun peerLabel(key: String) = sp.getString("peer25.$key", "").orEmpty()
+    fun renamePeer(key: String, value: String) = sp.edit {
+        if (value.isBlank()) remove("peer25.$key") else putString("peer25.$key", value.trim().take(36))
+    }
+    var explainedRemote: Boolean
+        get() = sp.getBoolean("remoteNotice25", false)
+        set(value) = sp.edit { putBoolean("remoteNotice25", value) }
+
+    var receiveKeys: Set<String>?
+        get() = sp.getStringSet("receiveKeys25", null)?.toSet()
+        set(value) = sp.edit { putStringSet("receiveKeys25", value?.toSet()) }
+
+    /** 与局域网免确认相互独立，新服务不继承旧服务的授权。 */
+    var remoteAcceptFor: String?
+        get() = sp.getString("remoteAcceptFor", null)
+        set(value) = sp.edit { putString("remoteAcceptFor", value) }
+
+    var remoteAskFolder: Boolean
+        get() = sp.getBoolean("remoteAskFolder", false)
+        set(value) = sp.edit { putBoolean("remoteAskFolder", value) }
+
+    var remoteRevokeReminder: Boolean
+        get() = sp.getBoolean("remoteRevokeReminder", false)
+        set(value) = sp.edit { putBoolean("remoteRevokeReminder", value) }
 
     /** 启动 Ferry 时是否默认开启局域网 53317 接收（默认开启）。 */
     var autoStartReceive: Boolean
@@ -114,7 +150,7 @@ class SettingsStore(context: Context) {
         }
 
     /** 从 SAF Tree URI 里提取可读的文件夹名（如 `Ferry`、`Download/Ferry`、`ferry实时`）。 */
-    private fun decodeTreeLabel(raw: String): String {
+    internal fun decodeTreeLabel(raw: String): String {
         val decoded = runCatching { android.net.Uri.decode(raw) }.getOrDefault(raw)
         val tail = decoded.substringAfterLast("/tree/", "").substringAfter(':', "").trim('/')
         return tail.ifBlank { "自定义目录" }

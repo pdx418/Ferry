@@ -268,13 +268,39 @@ class PersistenceService {
     await _prefs.setString(_stunServers, jsonEncode(servers));
   }
 
+  bool get remoteExplained => _prefs.getBool('ferry_remote_notice25') ?? false;
+  Future<void> acknowledgeRemote() async {
+    await _prefs.setBool('ferry_remote_notice25', true);
+  }
+
+  int get historyLimit => (_prefs.getInt('ferry_history_limit') ?? 30).clamp(1, 5000);
+
+  Future<void> setHistoryLimit(int count) async {
+    RangeError.checkValueInInterval(count, 1, 5000);
+    await _prefs.setInt('ferry_history_limit', count);
+  }
+
+  bool skipSendConfirmation(String line) => _prefs.getBool('ferry_send_without_confirmation_$line') ?? false;
+  Future<void> setSkipSendConfirmation(String line, bool enabled) async {
+    await _prefs.setBool('ferry_send_without_confirmation_$line', enabled);
+  }
+
+  String remoteAlias(String key) => _prefs.getString('ferry_label_$key') ?? '';
+  Future<void> setRemoteAlias(String key, String value) async {
+    if (value.trim().isEmpty) {
+      await _prefs.remove('ferry_label_$key');
+    } else {
+      await _prefs.setString('ferry_label_$key', value.trim());
+    }
+  }
+
   List<ReceiveHistoryEntry> getReceiveHistory() {
     final historyRaw = _prefs.getStringList(_receiveHistory) ?? [];
-    return historyRaw.map((entry) => ReceiveHistoryEntry.fromJson(jsonDecode(entry))).toList();
+    return historyRaw.take(historyLimit).map((entry) => ReceiveHistoryEntry.fromJson(jsonDecode(entry))).toList();
   }
 
   Future<void> setReceiveHistory(List<ReceiveHistoryEntry> entries) async {
-    final historyRaw = entries.map((entry) => jsonEncode(entry.toJson())).toList();
+    final historyRaw = entries.take(historyLimit).map((entry) => jsonEncode(entry.toJson())).toList();
     await _prefs.setStringList(_receiveHistory, historyRaw);
   }
 

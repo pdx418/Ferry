@@ -6,19 +6,22 @@
 
 ## 先选一份源码
 
-**重建 v0.5.0**　下载 [Ferry-0.5.0-source.zip](https://github.com/pdx418/Ferry/releases/download/v0.5.0/Ferry-0.5.0-source.zip)。这个附件包含制作该版本用的两个客户端、构建脚本、测试、教程和许可。GitHub 上的 `v0.5.0` 标签创建得更早，自动生成的 **Source code (zip)** 和 **Source code (tar.gz)** 只包含当时的发布资料。
-
-在下载目录运行以下命令。按提示填入 [v0.5.0 发布说明](https://github.com/pdx418/Ferry/releases/tag/v0.5.0)里的源码包 SHA-256。校验通过后，最后一行会进入包含 `android` 和 `desktop` 的源码根目录。
+**重建 v0.6.0（构建 27）**　推荐在 [v0.6.0 版本页](https://github.com/pdx418/Ferry/releases/tag/v0.6.0) 下载 [Ferry-0.6.0-source.zip](https://github.com/pdx418/Ferry/releases/download/v0.6.0/Ferry-0.6.0-source.zip) 和 [SHA256SUMS.txt](https://github.com/pdx418/Ferry/releases/download/v0.6.0/SHA256SUMS.txt)。下面的命令只匹配这个专用源码包，在两份文件所在目录运行。请使用新的解压目录。
 
 ```powershell
-$file = 'Ferry-0.5.0-source.zip'
-$expected = (Read-Host '请输入源码包的 SHA-256').Trim()
-if ($expected -notmatch '^[a-fA-F0-9]{64}$' -or (Get-FileHash -Algorithm SHA256 -LiteralPath $file -ErrorAction Stop).Hash -ne $expected) {
+$file = 'Ferry-0.6.0-source.zip'
+$lines = @(Get-Content -LiteralPath .\SHA256SUMS.txt -ErrorAction Stop |
+    Where-Object { $_ -cmatch '^[0-9a-fA-F]{64}  Ferry-0\.6\.0-source\.zip$' })
+if ($lines.Count -ne 1) { throw '找不到唯一的 v0.6.0 源码包校验记录' }
+$expected = $lines[0].Substring(0, 64)
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $file -ErrorAction Stop).Hash -ne $expected) {
     throw '源码包校验失败，请重新下载并核对文件名。'
 }
 Expand-Archive -LiteralPath $file -DestinationPath .\ferry-src -ErrorAction Stop
-Set-Location -LiteralPath .\ferry-src\Ferry-0.5.0
+Set-Location -LiteralPath .\ferry-src\Ferry-0.6.0
 ```
+
+**查阅旧版**　重建 v0.5.0 请下载 [Ferry-0.5.0-source.zip](https://github.com/pdx418/Ferry/releases/download/v0.5.0/Ferry-0.5.0-source.zip)。旧标签创建时间早于源码公开时间，GitHub 自动生成的两个 v0.5.0 源码归档只含当时的发布资料。
 
 **跟进最新代码**　也可以在准备放项目的目录执行以下命令。
 
@@ -27,13 +30,20 @@ git clone https://github.com/pdx418/Ferry.git
 Set-Location Ferry
 ```
 
-下文每组命令都从源码根目录开始。首次构建需联网获取依赖。请保留根目录的 `LICENSE`、`NOTICE`、`BRANDING.md`、`THIRD_PARTY_NOTICES.md` 和 `licenses/`。Android 构建会检查并打包这些文件。
+下文每组命令都从源码根目录开始。首次构建需联网获取依赖。请保留根目录的 `LICENSE`、`NOTICE`、`BRANDING.md`、`THIRD_PARTY_NOTICES.md` 和 `licenses/`。Android 构建会检查并打包这些文件。请完整保留 `android/` 和 `desktop/` 两个同级目录。Android 构建会直接使用 `desktop/packages/ferry_remote/` 的 Rust 代码，无需安装 Flutter。
 
 ## Android
 
-使用 JDK 17、Android SDK Platform 36 和 Build Tools 36.0.0。让当前终端的 `JAVA_HOME` 指向 JDK，`ANDROID_HOME` 指向 SDK。仓库自带 Gradle Wrapper 8.14.3，可直接使用。
+| 准备项 | 本版使用的版本 |
+| --- | --- |
+| Java 和安卓工具 | JDK 17、Android SDK Platform 36、Build Tools 36.0.0、NDK 29.0.14206865 |
+| 构建插件 | Gradle Wrapper 8.14.3、Android Gradle Plugin 8.13.2、Kotlin 2.2.21 |
+| 共享传输库 | Rust 1.97.1、Cargo、三个 Android 目标。Windows 主机需有 MSVC 链接器和 Windows SDK |
+
+设置当前终端的 `JAVA_HOME` 和 `ANDROID_HOME`，确认能运行 `rustup`、`cargo` 和 `git`。在 Android SDK Manager 的 NDK（Side by side）中安装指定版本。初次编译先为 Rust 1.97.1 添加三个目标，默认构建 `arm64-v8a`、`armeabi-v7a` 和 `x86_64`。
 
 ```powershell
+rustup target add --toolchain 1.97.1 aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 Push-Location android
 .\gradlew.bat :app:assembleDebug
 Pop-Location
@@ -89,12 +99,13 @@ Pop-Location
 
 | 遇到的情况 | 怎么处理 |
 | --- | --- |
-| 解压后找不到工程 | 检查根目录是否同时有 `android/`、`desktop/` 和 `tools/`。v0.5.0 请使用本页上方的专用源码包。 |
+| 解压后找不到工程 | 检查根目录是否同时有 `android/`、`desktop/` 和 `tools/`。旧版 v0.5.0 请使用本页上方的专用源码包。 |
 | Android 找不到 SDK | 核对 `ANDROID_HOME`、已安装的平台和 Build Tools。机器专用的 `local.properties` 不随源码分发。 |
+| Android 找不到 NDK 或 Rust 目标 | 核对 `ndk/29.0.14206865` 是否存在。在 `desktop/` 中运行 `rustup target list --installed`，核对上文三个目标是否装在 1.97.1 工具链中。 |
 | Flutter 测试找不到动态库 | 先在 `desktop/` 运行上面的 Cargo 命令。测试默认从 `desktop/target/debug/` 加载库。 |
-| 已缓存依赖，希望离线构建 | Android 的 Gradle 命令可加 `--offline`。Windows 运行 `python -B tools/build_windows.py --offline`。缺少缓存时需要先联网构建一次。 |
+| 已缓存依赖，希望离线构建 | Android 的 Gradle 命令可加 `--offline`，同时要求 Cargo 本地缓存齐全。Windows 运行 `python -B tools/build_windows.py --offline`。缺少缓存时需要先联网构建一次。 |
 | 本机不支持 IPv6 回环 | `python -B tools/check_desktop.py --probe-only` 可以单独检查系统。加 `--allow-blocked-ipv6` 继续运行其他测试时，IPv6 注册仍需另行验证。 |
 
 ## 准备分发
 
-请核对[发行检查](RELEASE.md)、[第三方依赖与许可](THIRD_PARTY_NOTICES.md)及[品牌使用范围](BRANDING.md)。自行构建的包可能因签名、时间戳和本机构建环境而与官方下载包的摘要不同。
+双端远程互传还包含共享库、临时链接、私人服务和浏览器取件测试。请核对[发行检查](RELEASE.md)、[第三方依赖与许可](THIRD_PARTY_NOTICES.md)及[品牌使用范围](BRANDING.md)。自行构建的包可能因签名、时间戳和本机构建环境而与官方下载包的摘要不同。

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:localsend_app/config/theme.dart';
 import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/provider/selection/selected_receiving_files_provider.dart';
+import 'package:localsend_app/widget/ferry_ui.dart';
 import 'package:localsend_app/widget/labeled_checkbox.dart';
 import 'package:localsend_isolates/rust/api/filename.dart';
 import 'package:refena_flutter/refena_flutter.dart';
@@ -64,77 +65,76 @@ class _QuickActionsDialogState extends State<QuickActionsDialog> with Refena {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      scrollable: true,
       title: Text(t.dialogs.quickActions.title),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          ToggleButtons(
-            isSelected: [_action == _QuickAction.counter, _action == _QuickAction.random],
-            onPressed: (int index) {
-              setState(() {
-                if (index == 0) {
-                  _action = _QuickAction.counter;
-                } else {
-                  _action = _QuickAction.random;
-                }
-              });
-            },
-            borderRadius: BorderRadius.circular(10),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            constraints: const BoxConstraints(minWidth: 0, minHeight: 0),
-            children: _QuickAction.values.map((mode) {
-              return Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                child: Text(mode.label),
-              );
-            }).toList(),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: FerrySegmented<_QuickAction>(
+              segments: [for (final action in _QuickAction.values) (action, action.label)],
+              value: _action,
+              onChanged: (action) => setState(() => _action = action),
+            ),
           ),
           const SizedBox(height: 10),
-          if (_action == _QuickAction.counter) ...[
-            Text(t.dialogs.quickActions.prefix),
-            const SizedBox(height: 5),
-            TextField(
-              autofocus: true,
-              onChanged: (s) {
-                _validate(s);
-                setState(() {
-                  _prefix = s;
-                });
-              },
-            ),
-            const SizedBox(height: 5),
-            Visibility(
-              visible: !_isValid,
-              child: Text(
-                t.sanitization.invalid,
-                style: TextStyle(color: Theme.of(context).colorScheme.warning),
+          // Keep both choices under the pointer while only painting the active form.
+          IndexedStack(
+            index: _action.index,
+            alignment: AlignmentDirectional.centerStart,
+            children: [
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(t.dialogs.quickActions.prefix),
+                  const SizedBox(height: 5),
+                  TextField(
+                    autofocus: true,
+                    onChanged: (s) {
+                      _validate(s);
+                      setState(() {
+                        _prefix = s;
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 5),
+                  Visibility(
+                    visible: !_isValid,
+                    child: Text(
+                      t.sanitization.invalid,
+                      style: TextStyle(color: Theme.of(context).colorScheme.warning),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  LabeledCheckbox(
+                    label: t.dialogs.quickActions.padZero,
+                    value: _padZero,
+                    onChanged: (b) {
+                      setState(() {
+                        _padZero = b == true;
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 5),
+                  LabeledCheckbox(
+                    label: t.dialogs.quickActions.sortBeforeCount,
+                    value: _sortBeforehand,
+                    onChanged: (b) {
+                      setState(() {
+                        _sortBeforehand = b == true;
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  if (_padZero) Text('${t.general.example}: ${_prefix}04.jpg') else Text('${t.general.example}: ${_prefix}4.jpg'),
+                ],
               ),
-            ),
-            const SizedBox(height: 10),
-            LabeledCheckbox(
-              label: t.dialogs.quickActions.padZero,
-              value: _padZero,
-              onChanged: (b) {
-                setState(() {
-                  _padZero = b == true;
-                });
-              },
-            ),
-            const SizedBox(height: 5),
-            LabeledCheckbox(
-              label: t.dialogs.quickActions.sortBeforeCount,
-              value: _sortBeforehand,
-              onChanged: (b) {
-                setState(() {
-                  _sortBeforehand = b == true;
-                });
-              },
-            ),
-            const SizedBox(height: 10),
-            if (_padZero) Text('${t.general.example}: ${_prefix}04.jpg') else Text('${t.general.example}: ${_prefix}4.jpg'),
-          ],
-          if (_action == _QuickAction.random) Text('${t.general.example}: $_randomUuid.jpg'),
+              Text('${t.general.example}: $_randomUuid.jpg'),
+            ],
+          ),
         ],
       ),
       actions: [

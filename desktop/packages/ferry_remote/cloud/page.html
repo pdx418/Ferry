@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Ferry · 临时分享</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/receiver.mjs"></script>
+</head>
+<body>
+  <main>
+    <header><img src="/icon.svg" width="34" height="34" alt="">Ferry</header>
+    <article>
+      <section class="hero">
+        <span class="tag"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v6c0 4-3 7-8 9-5-2-8-5-8-9V6zM9 12l2 2 4-4"/></svg>临时分享</span>
+        <h1 id="title">正在连接发送设备</h1>
+        <p id="note" role="status" aria-live="polite">请保持此页面打开。</p>
+      </section>
+      <section class="stack">
+        <div id="file" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4a2 2 0 0 1 2-2h7l5 5v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2zM14 2v6h5M9 13h6M9 17h4"/></svg>
+          <div><bdi id="name"></bdi><small id="size"></small></div>
+        </div>
+        <div class="row" id="terms" hidden><small id="left"></small><small id="expiry"></small></div>
+        <form id="access" class="stack" hidden>
+          <label for="pin">取件码</label>
+          <input id="pin" inputmode="numeric" type="password" required pattern="[0-9]{4}" maxlength="4" autocomplete="off" placeholder="输入 4 位取件码">
+          <button type="submit" id="unlock">验证取件码</button>
+        </form>
+        <div id="progress" hidden>
+          <div class="row"><strong id="route"></strong><span id="amount"></span></div>
+          <progress id="bar" aria-label="接收进度" value="0" max="1"></progress>
+        </div>
+        <div id="error" role="alert" hidden></div>
+        <button id="download" hidden>下载到本机</button>
+        <a id="save" hidden>保存已校验的文件</a>
+        <button id="again" class="secondary" hidden>再次下载</button>
+        <div id="controls" class="row" hidden>
+          <button id="pause" class="secondary">暂停</button>
+          <button id="cancel" class="danger">取消下载</button>
+        </div>
+        <button id="retry" hidden>重新连接</button>
+        <noscript>此分享需要启用 JavaScript 和 Web Crypto 才能解密文件。</noscript>
+      </section>
+    </article>
+    <footer>文件只从发送设备读取。请勿转发链接和取件码。</footer>
+  </main>
+</body>
+</html>

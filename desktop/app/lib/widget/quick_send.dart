@@ -7,13 +7,16 @@ import 'package:localsend_app/model/cross_file.dart';
 import 'package:localsend_app/provider/outbox.dart';
 import 'package:localsend_app/util/markdown_helper.dart';
 import 'package:localsend_app/util/native/tray_helper.dart';
+import 'package:localsend_app/util/remote_privacy.dart';
 import 'package:localsend_app/util/ui/snackbar.dart';
+import 'package:localsend_app/widget/ferry_ui.dart';
 import 'package:pasteboard/pasteboard.dart';
 
 const _channel = MethodChannel('ferry/quick_send');
 final quickBinding = ValueNotifier('关闭');
 final shortcuts = ['关闭', for (final letter in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')) 'Ctrl + Alt + $letter'];
 bool _binding = false;
+bool _showing = false;
 
 Future<void> _bind(String name) => _channel.invokeMethod<void>('bind', name == '关闭' ? 0 : name.codeUnitAt(name.length - 1));
 
@@ -43,45 +46,67 @@ Future<void> setQuickBinding(BuildContext context, String name, {bool initial = 
 
 void registerQuickSend(BuildContext context) {
   if (!Platform.isWindows || !ferryBox.loaded) return;
-  var showing = false;
   _channel.setMethodCallHandler((call) async {
-    if (call.method != 'preview' || showing || !context.mounted) return;
-    showing = true;
-    try {
-      await showFromTray();
-      Uint8List? bytes;
-      try {
-        bytes = await Pasteboard.image;
-      } catch (_) {}
-      final image = bytes != null && bytes.isNotEmpty ? snapshotFile(name: '剪贴板截图.png', size: bytes.length, bytes: bytes) : null;
-      final text = image == null ? (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '' : '';
-      if (!context.mounted) return;
-      await showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => QuickSendPreview(
-          text: text,
-          image: image,
-          discover: () async {
-            final results = await Future.wait(ferryBox.peers.map(ferryBox.verify));
-            return results.whereType<Receiver>().toList();
-          },
-          submit: (receiver) async {
-            final verified = await ferryBox.verify(receiver);
-            if (verified == null) return '设备已离线，请重新选择';
-            final error = await ferryBox.sendRealtime(verified, text, image, image == null ? '' : 'png');
-            if (error == null && context.mounted) context.showSnackBar('已发送至 ${verified.name}');
-            return error;
-          },
-        ),
-      );
-    } catch (e) {
-      if (context.mounted) context.showSnackBar('无法打开快捷发送：$e');
-    } finally {
-      showing = false;
-    }
+    if (call.method == 'preview' && context.mounted) await openQuickSend(context, fromTray: true);
   });
   unawaited(setQuickBinding(context, ferryBox.store.shortcut, initial: true));
+}
+
+Future<void> openQuickSend(BuildContext context, {bool fromTray = false}) async {
+  if (_showing || !Platform.isWindows || ClipboardPrivacy.paused) return;
+  final epoch = ClipboardPrivacy.generation;
+  if (!ferryBox.loaded) {
+    context.showSnackBar('待发送记录尚未加载');
+    return;
+  }
+  _showing = true;
+  try {
+    if (fromTray) await showFromTray();
+    Uint8List? bytes;
+    try {
+      bytes = await Pasteboard.image;
+    } catch (_) {}
+    final image = bytes != null && bytes.isNotEmpty ? snapshotFile(name: '剪贴板截图.png', size: bytes.length, bytes: bytes) : null;
+    final text = image == null ? (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '' : '';
+    if (!context.mounted) return;
+    if (!ClipboardPrivacy.canSync(epoch, text)) {
+      context.showSnackBar('已跳过敏感剪贴板内容，未发送或保存');
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => QuickSendPreview(
+        text: text,
+        image: image,
+        discover: ferryBox.discoverTargets,
+        submit: (receiver) async {
+          if (receiver.queueOnly) {
+            await ferryBox.enqueue(
+              receiver,
+              [?image],
+              text: text,
+              ext: image == null ? '' : 'png',
+              kind: image == null ? 'clipboardText' : 'clipboardImage',
+            );
+            if (context.mounted) context.showSnackBar('已加入待发送');
+            return null;
+          }
+          final verified = await ferryBox.verify(receiver);
+          if (verified == null) return '设备已离线，请刷新后重新选择';
+          final error = await ferryBox.sendRealtime(verified, text, image, image == null ? '' : 'png', clipboard: true);
+          if (error == null && context.mounted) {
+            context.showSnackBar(verified.remote && verified.lan == null ? '已提交远程传输，可在发送页查看进度' : '已发送至 ${verified.name}');
+          }
+          return error;
+        },
+      ),
+    );
+  } catch (e) {
+    if (context.mounted) context.showSnackBar('无法打开快捷发送：$e');
+  } finally {
+    _showing = false;
+  }
 }
 
 void unregisterQuickSend() {
@@ -201,14 +226,47 @@ class _QuickSendPreviewState extends State<QuickSendPreview> {
                   const Text('暂无在线设备，请连接后刷新')
                 else
                   for (final peer in peers)
-                    ListTile(
+                    FerryHover(
                       selected: target == peer,
-                      selectedTileColor: colors.secondaryContainer,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      title: Text(peer.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                      subtitle: Text(peer.subtitle),
-                      trailing: Icon(target == peer ? Icons.check_circle : Icons.radio_button_unchecked),
+                      focusRadius: 12,
                       onTap: sending ? null : () => setState(() => target = peer),
+                      builder: (context, hover) {
+                        final selected = target == peer;
+                        final ink = selected ? colors.onSecondaryContainer : colors.onSurface;
+                        return Container(
+                          constraints: const BoxConstraints(minHeight: 64),
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: selected ? colors.secondaryContainer : null,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: hover && !sending ? colors.primary : Colors.transparent),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      peer.name,
+                                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(color: ink),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    Text(peer.subtitle, style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant)),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Icon(
+                                selected ? Icons.check_circle : Icons.radio_button_unchecked,
+                                color: selected || hover ? colors.primary : colors.onSurfaceVariant,
+                              ),
+                            ],
+                          ),
+                        );
+                      },
                     ),
                 if (error != null) Text(error!, style: TextStyle(color: colors.error)),
               ],
@@ -219,7 +277,15 @@ class _QuickSendPreviewState extends State<QuickSendPreview> {
           TextButton(onPressed: sending ? null : () => Navigator.pop(context), child: const Text('取消')),
           FilledButton(
             onPressed: sending || searching || empty || oversized || target == null ? null : _confirm,
-            child: Text(sending ? '正在发送…' : '确认发送'),
+            child: Text(
+              sending
+                  ? '正在处理…'
+                  : target?.queueOnly == true
+                  ? ferryBox.loaded && ferryBox.store.auto(target!)
+                        ? '加入后自动发送'
+                        : '加入待发送'
+                  : '确认发送',
+            ),
           ),
         ],
       ),

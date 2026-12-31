@@ -11,6 +11,7 @@ import 'package:localsend_app/gen/assets.gen.dart';
 import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/model/persistence/realtime_message.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
+import 'package:localsend_app/pages/remote/remote_page.dart';
 import 'package:localsend_app/pages/tabs/bluetooth_tab.dart';
 import 'package:localsend_app/pages/tabs/realtime_tab.dart';
 import 'package:localsend_app/pages/tabs/receive_tab.dart';
@@ -21,6 +22,7 @@ import 'package:localsend_app/provider/local_ip_provider.dart';
 import 'package:localsend_app/provider/network/server/server_provider.dart';
 import 'package:localsend_app/provider/outbox.dart';
 import 'package:localsend_app/provider/realtime_hub_provider.dart';
+import 'package:localsend_app/provider/remote/remote_runtime.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/native/cross_file_converters.dart';
@@ -29,6 +31,7 @@ import 'package:localsend_app/widget/dialogs/bt_offer_dialog.dart';
 import 'package:localsend_app/widget/ferry_ui.dart';
 import 'package:localsend_app/widget/outbox_dialog.dart';
 import 'package:localsend_app/widget/quick_send.dart';
+import 'package:localsend_app/widget/remote_transfers.dart';
 import 'package:localsend_app/widget/responsive_builder.dart';
 import 'package:localsend_isolates/isolate.dart';
 import 'package:localsend_isolates/rust/api/bt.dart' as rust_bt;
@@ -88,6 +91,7 @@ class _HomePageState extends State<HomePage> with Refena, WidgetsBindingObserver
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (Platform.isWindows) ferryRemote.foreground = state == AppLifecycleState.resumed;
     if (state != AppLifecycleState.resumed) {
       // 最小化/隐藏时可能没有下一帧，立即停止标已读。
       ref.notifier(realtimeHubProvider).setViewingTab(false);
@@ -124,6 +128,11 @@ class _HomePageState extends State<HomePage> with Refena, WidgetsBindingObserver
       await postInit(context, ref, widget.appStart);
 
       if (mounted) {
+        unawaited(
+          startRemote(ref, (text) {
+            if (mounted) context.showSnackBar(text);
+          }),
+        );
         _startWindowsNetworkWatcher(ref);
         try {
           if (rust_bt.btAvailable()) {
@@ -147,11 +156,13 @@ class _HomePageState extends State<HomePage> with Refena, WidgetsBindingObserver
         final prevIps = prev.localIps;
         await ref.redux(localIpProvider).dispatchAsync(FetchLocalIpAction());
         final nextIps = ref.read(localIpProvider).localIps;
-        if (prev.initialized && !const ListEquality<String>().equals(prevIps, nextIps)) {
+        final changed = prev.initialized && !const ListEquality<String>().equals(prevIps, nextIps);
+        if (changed) {
           try {
             ref.redux(parentIsolateProvider).dispatch(IsolateDiscoveryRestartAction());
           } catch (_) {}
         }
+        await updateRemoteEnvironment(nextIps, changed: changed);
       } catch (_) {
       } finally {
         _netWatchBusy = false;
@@ -281,99 +292,38 @@ class _HomePageState extends State<HomePage> with Refena, WidgetsBindingObserver
         }
         vm.changeTab(HomeTab.send);
       },
-      child: ResponsiveBuilder(
-        builder: (sizingInformation) {
-          return Scaffold(
-            body: Row(
-              children: [
-                if (!sizingInformation.isMobile)
-                  _FerrySidebar(
-                    currentTab: vm.currentTab,
-                    realtimeUnread: realtime.unreadCount,
-                    onTabSelected: (tab) => vm.changeTab(tab),
-                  ),
-                Expanded(
-                  child: SafeArea(
-                    left: sizingInformation.isMobile,
-                    child: Stack(
-                      children: [
-                        // Ferry patch (v0.6): AnimatedSwitcher 包住当前页，
-                        // 切 Tab 时 220ms 淡入 + 轻微上滑，替代 PageView 的生硬跳切。
-                        //
-                        // 注意 PageView 还保留着（拖放、键盘导航依赖它的 controller），
-                        // 只是视觉上用 Offstage 隐藏、由 AnimatedSwitcher 播放当前页。
-                        Column(
-                          children: [
-                            const OutboxNotice(),
-                            Expanded(
-                              child: AnimatedSwitcher(
-                                  duration: const Duration(milliseconds: 220),
-                                  switchInCurve: Curves.easeOutCubic,
-                                  transitionBuilder: (child, animation) {
-                                    return FadeTransition(
-                                      opacity: animation,
-                                      child: SlideTransition(
-                                        position: Tween<Offset>(
-                                          begin: const Offset(0, 0.02),
-                                          end: Offset.zero,
-                                        ).animate(animation),
-                                        child: child,
-                                      ),
-                                    );
-                                  },
-                                  child: KeyedSubtree(
-                                    key: ValueKey<HomeTab>(vm.currentTab),
-                                    child: _pageFor(vm.currentTab),
-                                  ),
-                                ),
-                            ),
-                          ],
-                        ),
-                        if (_dragAndDropIndicator) const _DropOverlay(),
-                        if (vm.currentTab != HomeTab.realtime && realtime.toastIncoming != null)
-                          RealtimeIncomingToast(
-                            msg: realtime.toastIncoming!,
-                            onCopy: () async {
-                              final msg = realtime.toastIncoming!;
-                              final ok = await ref.notifier(realtimeHubProvider).copyMessage(msg);
-                              ref.notifier(realtimeHubProvider).dismissToast(msg.id);
-                              if (context.mounted) {
-                                context.showSnackBar(
-                                  ok ? (msg.type == RealtimeType.image ? '已复制图片到剪贴板' : '已复制到剪贴板') : '复制失败',
-                                );
-                              }
-                            },
-                            onOpen: () {
-                              ref.notifier(realtimeHubProvider).dismissToast();
-                              vm.changeTab(HomeTab.realtime);
-                            },
-                            onDismiss: () => ref.notifier(realtimeHubProvider).dismissToast(),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
+      child: FerryHomeScaffold(
+        currentTab: vm.currentTab,
+        realtimeUnread: realtime.unreadCount,
+        onTabSelected: (tab) => vm.changeTab(tab),
+        page: _pageFor(vm.currentTab),
+        overlays: [
+          if (_dragAndDropIndicator) const _DropOverlay(),
+          if (vm.currentTab != HomeTab.realtime && realtime.toastIncoming != null)
+            RealtimeIncomingToast(
+              msg: realtime.toastIncoming!,
+              onCopy: () async {
+                final msg = realtime.toastIncoming!;
+                final ok = await ref.notifier(realtimeHubProvider).copyMessage(msg);
+                ref.notifier(realtimeHubProvider).dismissToast(msg.id);
+                if (context.mounted) {
+                  context.showSnackBar(
+                    ok ? (msg.type == RealtimeType.image ? '已复制图片到剪贴板' : '已复制到剪贴板') : '复制失败',
+                  );
+                }
+              },
+              onOpen: () {
+                ref.notifier(realtimeHubProvider).dismissToast();
+                vm.changeTab(HomeTab.realtime);
+              },
+              onDismiss: () => ref.notifier(realtimeHubProvider).dismissToast(),
             ),
-            bottomNavigationBar: sizingInformation.isMobile
-                ? NavigationBar(
-                    selectedIndex: vm.currentTab.index,
-                    onDestinationSelected: (index) => vm.changeTab(HomeTab.values[index]),
-                    destinations: HomeTab.values.map((tab) {
-                      return NavigationDestination(icon: Icon(tab.icon), label: tab.label);
-                    }).toList(),
-                  )
-                : null,
-          );
-        },
+        ],
       ),
     );
   }
 
   /// 当前 Tab 对应的页面。
-  ///
-  /// 从 PageView 的 children 里抽出来单独写，是因为 AnimatedSwitcher
-  /// 需要按 key 切换；PageView 保留是为了兼容 vm.controller。
   Widget _pageFor(HomeTab tab) {
     switch (tab) {
       case HomeTab.receive:
@@ -387,6 +337,191 @@ class _HomePageState extends State<HomePage> with Refena, WidgetsBindingObserver
       case HomeTab.settings:
         return const SettingsTab();
     }
+  }
+}
+
+/// The same navigation and content viewport are used at every window width.
+class FerryHomeScaffold extends StatelessWidget {
+  const FerryHomeScaffold({
+    required this.currentTab,
+    required this.realtimeUnread,
+    required this.onTabSelected,
+    required this.page,
+    this.overlays = const [],
+    super.key,
+  });
+
+  final HomeTab currentTab;
+  final int realtimeUnread;
+  final ValueChanged<HomeTab> onTabSelected;
+  final Widget page;
+  final List<Widget> overlays;
+
+  @override
+  Widget build(BuildContext context) {
+    return ResponsiveBuilder(
+      builder: (sizingInformation) {
+        return Scaffold(
+          body: DefaultTextStyle.merge(
+            style: TextStyle(color: FerryPalette.ofContext(context).text),
+            child: Row(
+              children: [
+                if (!sizingInformation.isMobile)
+                  _FerrySidebar(
+                    currentTab: currentTab,
+                    realtimeUnread: realtimeUnread,
+                    onTabSelected: onTabSelected,
+                  ),
+                Expanded(
+                  child: SafeArea(
+                    left: sizingInformation.isMobile,
+                    child: Stack(
+                      children: [
+                        Column(
+                          children: [
+                            const OutboxNotice(),
+                            if (Platform.isWindows) const RemoteNotice(),
+                            Expanded(
+                              child: _TabViewport(tab: currentTab, child: page),
+                            ),
+                          ],
+                        ),
+                        ...overlays,
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          bottomNavigationBar: sizingInformation.isMobile ? _CompactTabs(currentTab: currentTab, onTabSelected: onTabSelected) : null,
+        );
+      },
+    );
+  }
+}
+
+/// Swap the page itself synchronously. Only the viewport's translation survives
+/// interruptions: the outgoing page is never painted, hit-tested or announced.
+class _TabViewport extends StatefulWidget {
+  const _TabViewport({required this.tab, required this.child});
+  final HomeTab tab;
+  final Widget child;
+
+  @override
+  State<_TabViewport> createState() => _TabViewportState();
+}
+
+class _TabViewportState extends State<_TabViewport> with SingleTickerProviderStateMixin {
+  late final _slide = AnimationController(vsync: this, duration: const Duration(milliseconds: 220), value: 1);
+  late final _position = Tween<Offset>(begin: const Offset(0, 0.02), end: Offset.zero).chain(CurveTween(curve: Curves.easeOutCubic)).animate(_slide);
+  bool _reduceMotion = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (_reduceMotion && !_slide.isCompleted) _slide.value = 1;
+  }
+
+  @override
+  void didUpdateWidget(_TabViewport oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.tab != widget.tab && !_reduceMotion && _slide.isCompleted) {
+      unawaited(_slide.forward(from: 0));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ClipRect(
+    child: SlideTransition(
+      position: _position,
+      child: KeyedSubtree(key: ValueKey<HomeTab>(widget.tab), child: widget.child),
+    ),
+  );
+
+  @override
+  void dispose() {
+    _slide.dispose();
+    super.dispose();
+  }
+}
+
+/// Narrow desktop windows use the same single-indicator model as the sidebar.
+class _CompactTabs extends StatelessWidget {
+  const _CompactTabs({required this.currentTab, required this.onTabSelected});
+  final HomeTab currentTab;
+  final ValueChanged<HomeTab> onTabSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = FerryPalette.ofContext(context);
+    const tabs = HomeTab.values;
+    return ColoredBox(
+      color: p.sidebar,
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 72,
+          child: Stack(
+            children: [
+              Positioned.fill(
+                top: 7,
+                bottom: 33,
+                child: IgnorePointer(
+                  child: AnimatedAlign(
+                    duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 220),
+                    curve: Curves.easeOutCubic,
+                    alignment: AlignmentDirectional(2 * currentTab.index / (tabs.length - 1) - 1, 0),
+                    child: FractionallySizedBox(
+                      widthFactor: 1 / tabs.length,
+                      child: Center(
+                        child: Container(
+                          width: 56,
+                          height: 32,
+                          decoration: BoxDecoration(color: p.accentSoft, borderRadius: BorderRadius.circular(16)),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Row(
+                children: [
+                  for (final tab in tabs)
+                    Expanded(
+                      child: FerryHover(
+                        selected: tab == currentTab,
+                        onTap: () => onTabSelected(tab),
+                        builder: (context, hover) {
+                          final color = tab == currentTab ? p.onAccentSoft : (hover ? p.text : p.text2);
+                          return Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              SizedBox(height: 32, child: Icon(tab.icon, size: 21, color: color)),
+                              const SizedBox(height: 3),
+                              SizedBox(
+                                height: 22,
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    tab.label,
+                                    style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -444,60 +579,110 @@ class _FerrySidebar extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 26),
-          // 左侧主导航：单一滑动森绿高亮底 + 左侧指示条，切换丝滑且无双框重影。
-          SizedBox(
-            height: HomeTab.values.length * _SidebarItem.rowExtent,
-            child: Stack(
-              children: [
-                AnimatedPositioned(
-                  duration: const Duration(milliseconds: 220),
-                  curve: Curves.easeOutCubic,
-                  left: 12,
-                  right: 12,
-                  top: HomeTab.values.indexOf(currentTab) * _SidebarItem.rowExtent + 2,
-                  height: _SidebarItem.itemHeight,
-                  child: IgnorePointer(
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: p.accentSoft,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: Container(
-                          width: 3.5,
-                          height: 20,
-                          decoration: BoxDecoration(
-                            color: p.accent,
-                            borderRadius: const BorderRadius.horizontal(right: Radius.circular(3)),
-                          ),
-                        ),
-                      ),
+          FerrySidebarTabs(currentTab: currentTab, realtimeUnread: realtimeUnread, onTabSelected: onTabSelected),
+          Expanded(
+            child: SingleChildScrollView(
+              reverse: true,
+              primary: false,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Divider(height: 1, thickness: 1, color: p.border, indent: 16, endIndent: 16),
+                  const SizedBox(height: 8),
+                  if (Platform.isWindows)
+                    ListenableBuilder(
+                      listenable: ferryRemote,
+                      builder: (ctx, _) {
+                        final state = ferryRemote.state;
+                        return Column(
+                          children: [
+                            _StatusBar(
+                              dotColor: state.available ? p.green : p.text3,
+                              text: state.deployed ? '远程 · ${remoteServiceStatus(state)}' : '远程 · 未配置',
+                              textColor: state.available ? p.text : p.text2,
+                              tooltip: '在「设置 → 远程互传」管理连接',
+                            ),
+                            if (state.deployed)
+                              _StatusBar(
+                                dotColor: state.warningLevel > 0 || state.emqxWarningLevel > 0 ? p.red : p.accent,
+                                text: [
+                                  if (state.emqxHost.isNotEmpty) 'EMQX ${(state.emqxRatio * 100).floor()}%',
+                                  if (!state.emqxOnly) '${state.personal ? "自建" : "CF"} ${(state.ratio * 100).floor()}%',
+                                ].join(' · '),
+                                textColor: p.text2,
+                                tooltip: '本月用量与限制 · EMQX 为本机估算',
+                              ),
+                          ],
+                        );
+                      },
+                    ),
+                  const _LanStatusBar(),
+                  _BtStatusBar(onTap: () => onTabSelected(HomeTab.bluetooth)),
+                  const SizedBox(height: 4),
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(16, 0, 16, 14),
+                    child: _ThemeToggle(),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Navigation and its single indicator share one bounded layout.
+class FerrySidebarTabs extends StatelessWidget {
+  final HomeTab currentTab;
+  final int realtimeUnread;
+  final ValueChanged<HomeTab> onTabSelected;
+  const FerrySidebarTabs({required this.currentTab, required this.realtimeUnread, required this.onTabSelected, super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = FerryPalette.ofContext(context);
+    return SizedBox(
+      height: HomeTab.values.length * _SidebarItem.rowExtent,
+      child: Stack(
+        children: [
+          AnimatedPositioned(
+            duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            left: 12,
+            right: 12,
+            top: HomeTab.values.indexOf(currentTab) * _SidebarItem.rowExtent + 2,
+            height: _SidebarItem.itemHeight,
+            child: IgnorePointer(
+              child: Container(
+                decoration: BoxDecoration(
+                  color: p.accentSoft,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Container(
+                    width: 3.5,
+                    height: 20,
+                    decoration: BoxDecoration(
+                      color: p.accent,
+                      borderRadius: const BorderRadius.horizontal(right: Radius.circular(3)),
                     ),
                   ),
                 ),
-                Column(
-                  children: HomeTab.values.map((tab) {
-                    return _SidebarItem(
-                      tab: tab,
-                      selected: tab == currentTab,
-                      badge: tab == HomeTab.realtime ? realtimeUnread : 0,
-                      onTap: () => onTabSelected(tab),
-                    );
-                  }).toList(),
-                ),
-              ],
+              ),
             ),
           ),
-          const Spacer(),
-          Divider(height: 1, thickness: 1, color: p.border, indent: 16, endIndent: 16),
-          const SizedBox(height: 8),
-          const _LanStatusBar(),
-          _BtStatusBar(onTap: () => onTabSelected(HomeTab.bluetooth)),
-          const SizedBox(height: 4),
-          const Padding(
-            padding: EdgeInsets.fromLTRB(16, 0, 16, 14),
-            child: _ThemeToggle(),
+          Column(
+            children: HomeTab.values.map((tab) {
+              return _SidebarItem(
+                tab: tab,
+                selected: tab == currentTab,
+                badge: tab == HomeTab.realtime ? realtimeUnread : 0,
+                onTap: () => onTabSelected(tab),
+              );
+            }).toList(),
           ),
         ],
       ),
@@ -528,6 +713,7 @@ class _SidebarItem extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
       child: FerryHover(
+        selected: selected,
         onTap: onTap,
         builder: (context, hover) => SizedBox(
           height: itemHeight,
@@ -537,9 +723,10 @@ class _SidebarItem extends StatelessWidget {
               Icon(tab.icon, size: 19, color: selected ? p.accent : (hover ? p.text : p.text2)),
               const SizedBox(width: 12),
               AnimatedDefaultTextStyle(
-                duration: const Duration(milliseconds: 180),
+                duration: FerryThemeFrame.inkDuration(context, 180),
                 curve: Curves.easeOutCubic,
                 style: TextStyle(
+                  fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
                   fontSize: 14,
                   fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                   color: selected ? p.onAccentSoft : (hover ? p.text : p.text2),
@@ -556,7 +743,7 @@ class _SidebarItem extends StatelessWidget {
                   ),
                   child: Text(
                     badge > 99 ? '99+' : '$badge',
-                    style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: Colors.white),
+                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: p.onAccent),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -631,14 +818,14 @@ class _StatusBar extends StatelessWidget {
   final String text;
   final Color textColor;
   final String tooltip;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   const _StatusBar({
     required this.dotColor,
     required this.text,
     required this.textColor,
     required this.tooltip,
-    required this.onTap,
+    this.onTap,
   });
 
   @override
@@ -655,7 +842,7 @@ class _StatusBar extends StatelessWidget {
             height: 32,
             padding: const EdgeInsets.symmetric(horizontal: 10),
             decoration: BoxDecoration(
-              color: hover ? p.fill : Colors.transparent,
+              color: hover && onTap != null ? p.fill : Colors.transparent,
               borderRadius: BorderRadius.circular(8),
             ),
             child: Row(
@@ -694,8 +881,10 @@ class _ThemeToggle extends StatelessWidget {
           message: tip,
           waitDuration: const Duration(milliseconds: 600),
           child: FerryHover(
+            selected: active,
+            focusRadius: 7,
             onTap: active
-                ? null
+                ? () {}
                 : () async {
                     await context.ref.notifier(settingsProvider).setTheme(mode);
                     await updateSystemOverlayStyleWithBrightness(mode == ThemeMode.dark ? Brightness.dark : Brightness.light);
@@ -720,7 +909,7 @@ class _ThemeToggle extends StatelessWidget {
         child: Stack(
           children: [
             AnimatedAlign(
-              duration: const Duration(milliseconds: 210),
+              duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 210),
               curve: Curves.easeOutCubic,
               alignment: isDark ? Alignment.centerRight : Alignment.centerLeft,
               child: FractionallySizedBox(
@@ -731,9 +920,7 @@ class _ThemeToggle extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: p.card,
                       borderRadius: BorderRadius.circular(7),
-                      boxShadow: !p.isDark
-                          ? const [BoxShadow(color: Color(0x14142E24), blurRadius: 4, offset: Offset(0, 1))]
-                          : null,
+                      boxShadow: !p.isDark ? const [BoxShadow(color: Color(0x14142E24), blurRadius: 4, offset: Offset(0, 1))] : null,
                     ),
                   ),
                 ),
